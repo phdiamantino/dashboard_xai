@@ -1649,7 +1649,7 @@ ABA_XAI = dbc.Tab(
                             'Fluxos Temporais de Transição de Classe (Sankey'
                             ' Reativo ao XAI)',
                             'sankey-graph',
-                            '530px',
+                            '660px',
                             header_extra=BOTOES_MODO_SANKEY,
                             rodape_extra=html.Div(id='sankey-legenda-container'),
                         )
@@ -2240,11 +2240,6 @@ def update_all_graphs(
         else df_d6
     )
 
-    # CORREÇÃO: o CSV de projeção tem uma linha por (época, instância, método XAI).
-    # A predição do modelo é a mesma para todos os métodos, então para matriz de
-    # confusão / métricas / distribuição de erros usamos UMA linha por instância
-    # por época. Sem isso, cada instância era contada 4x (SHAP, LIME, IG, PFI),
-    # e a matriz não batia com o Sankey (que já conta uma vez por instância).
     df_pred_ep = (
         df_d6_orig.drop_duplicates(['epoca', 'instancia_id'])
         if (not df_d6_orig.empty and 'instancia_id' in df_d6_orig.columns)
@@ -2880,7 +2875,7 @@ def update_all_graphs(
                 nome_classe = map_cls.get(cl, f'Classe {cl}')
                 node_labels.append(f'Época {ep}<br>{nome_classe}')
                 x_pos = 0.05 + 0.9 * (i_ep / max(1, len(epocas_unicas) - 1))
-                y_pos = 0.2 if cl == 0 else 0.8
+                y_pos = 0.25 if cl == 0 else 0.75
                 node_x.append(x_pos)
                 node_y.append(y_pos)
 
@@ -3003,7 +2998,7 @@ def update_all_graphs(
                 go.Sankey(
                     arrangement='snap',
                     node=dict(
-                        pad=30,
+                        pad=20,
                         thickness=20,
                         line=dict(color='#334155', width=0.5),
                         label=node_labels,
@@ -3023,13 +3018,14 @@ def update_all_graphs(
             ]
         )
         fig_sankey.update_layout(
+            height=660,
             title_text=(
                 'Transições Temporais de Explicações'
                 f' ({"MÉDIA GERAL" if m_alvo == METODO_COMBINADO else m_alvo})'
                 f' - {label_ds} [{modo_titulo}]'
             ),
             font_size=12,
-            margin=dict(l=20, r=20, t=50, b=10),
+            margin=dict(l=20, r=20, t=55, b=35),
             template='plotly_white',
         )
 
