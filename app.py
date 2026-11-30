@@ -1380,7 +1380,7 @@ def card_grafico(
             dbc.CardBody(
                 corpo,
                 className='d-flex flex-column',
-                style={'height': '100%', 'overflow': 'visible'},
+                style={'height': '100%'},
             ),
         ],
         className='shadow-sm mb-4 h-100',
@@ -1649,7 +1649,7 @@ ABA_XAI = dbc.Tab(
                             'Fluxos Temporais de Transição de Classe (Sankey'
                             ' Reativo ao XAI)',
                             'sankey-graph',
-                            '580px',
+                            '530px',
                             header_extra=BOTOES_MODO_SANKEY,
                             rodape_extra=html.Div(id='sankey-legenda-container'),
                         )
@@ -2870,7 +2870,7 @@ def update_all_graphs(
         )
         classes_unicas = [0, 1]
 
-        node_labels, node_x = [], []
+        node_labels, node_x, node_y = [], [], []
         node_dict = {}
 
         for i_ep, ep in enumerate(epocas_unicas):
@@ -2879,8 +2879,10 @@ def update_all_graphs(
                 node_dict[f'E{ep}_C{cl}'] = node_id
                 nome_classe = map_cls.get(cl, f'Classe {cl}')
                 node_labels.append(f'Época {ep}<br>{nome_classe}')
-                x_pos = 0.02 + 0.96 * (i_ep / max(1, len(epocas_unicas) - 1))
+                x_pos = 0.05 + 0.9 * (i_ep / max(1, len(epocas_unicas) - 1))
+                y_pos = 0.2 if cl == 0 else 0.8
                 node_x.append(x_pos)
+                node_y.append(y_pos)
 
         sources, targets, values, link_colors, hover_texts = [], [], [], [], []
         for _, row in df_filtered_s.iterrows():
@@ -2999,13 +3001,14 @@ def update_all_graphs(
         fig_sankey = go.Figure(
             data=[
                 go.Sankey(
-                    arrangement='perpendicular',
+                    arrangement='snap',
                     node=dict(
-                        pad=20,
+                        pad=30,
                         thickness=20,
                         line=dict(color='#334155', width=0.5),
                         label=node_labels,
                         x=node_x,
+                        y=node_y,
                         color='#e2e8f0',
                     ),
                     link=dict(
@@ -3020,14 +3023,13 @@ def update_all_graphs(
             ]
         )
         fig_sankey.update_layout(
-            height=580,
             title_text=(
                 'Transições Temporais de Explicações'
                 f' ({"MÉDIA GERAL" if m_alvo == METODO_COMBINADO else m_alvo})'
                 f' - {label_ds} [{modo_titulo}]'
             ),
             font_size=12,
-            margin=dict(l=20, r=20, t=65, b=35),
+            margin=dict(l=20, r=20, t=50, b=10),
             template='plotly_white',
         )
 
