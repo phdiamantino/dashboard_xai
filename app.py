@@ -164,7 +164,9 @@ MAPA_DATASET = {
 
 def Mapeamento_classes_dataset(dataset_name):
     if dataset_name == 'breast_cancer':
-        return {0: 'Benigno', 1: 'Maligno'}
+        # sklearn.load_breast_cancer: target 0 = malignant, 1 = benign
+        # (o notebook usa class_names = ['Maligno', 'Benigno'])
+        return {0: 'Maligno', 1: 'Benigno'}
     elif dataset_name == 'wine_quality':
         return {0: 'Baixa Qualidade', 1: 'Alta Qualidade'}
     elif dataset_name == 'german_credit':
@@ -2238,6 +2240,17 @@ def update_all_graphs(
         else df_d6
     )
 
+    # CORREÇÃO: o CSV de projeção tem uma linha por (época, instância, método XAI).
+    # A predição do modelo é a mesma para todos os métodos, então para matriz de
+    # confusão / métricas / distribuição de erros usamos UMA linha por instância
+    # por época. Sem isso, cada instância era contada 4x (SHAP, LIME, IG, PFI),
+    # e a matriz não batia com o Sankey (que já conta uma vez por instância).
+    df_pred_ep = (
+        df_d6_orig.drop_duplicates(['epoca', 'instancia_id'])
+        if (not df_d6_orig.empty and 'instancia_id' in df_d6_orig.columns)
+        else df_d6_orig
+    )
+
     label_ds = MAPA_DATASET.get(dataset_sel, {}).get('label', dataset_sel.upper())
     map_cls = Mapeamento_classes_dataset(dataset_sel)
 
@@ -3025,8 +3038,8 @@ def update_all_graphs(
     # ----------------------------------------------------
     fig_cm = go.Figure()
     epoca_alvo_val = epoca_proj_sel if epoca_proj_sel else 1
-    if not df_d6_orig.empty:
-        df_ep_val = df_d6_orig[df_d6_orig['epoca'] == int(epoca_alvo_val)].copy()
+    if not df_pred_ep.empty:
+        df_ep_val = df_pred_ep[df_pred_ep['epoca'] == int(epoca_alvo_val)].copy()
         if (
             not df_ep_val.empty
             and 'classe_real' in df_ep_val.columns
@@ -3057,8 +3070,8 @@ def update_all_graphs(
     # 8. MÉTRICAS DE CLASSIFICAÇÃO
     # ----------------------------------------------------
     fig_class_metrics = go.Figure()
-    if not df_d6_orig.empty:
-        df_ep_val = df_d6_orig[df_d6_orig['epoca'] == int(epoca_alvo_val)].copy()
+    if not df_pred_ep.empty:
+        df_ep_val = df_pred_ep[df_pred_ep['epoca'] == int(epoca_alvo_val)].copy()
         if (
             not df_ep_val.empty
             and 'classe_real' in df_ep_val.columns
@@ -3108,8 +3121,8 @@ def update_all_graphs(
     # 9. DISTRIBUIÇÃO DOS ERROS DE PREDIÇÃO
     # ----------------------------------------------------
     fig_err_dist = go.Figure()
-    if not df_d6_orig.empty and 'erro_predicao' in df_d6_orig.columns:
-        df_d6_copy = df_d6_orig.copy()
+    if not df_pred_ep.empty and 'erro_predicao' in df_pred_ep.columns:
+        df_d6_copy = df_pred_ep.copy()
         df_d6_copy['status_pred'] = df_d6_copy['erro_predicao'].map(
             {0: 'Acerto', 1: 'Erro'}
         )
