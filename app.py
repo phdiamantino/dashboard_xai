@@ -28,6 +28,10 @@ DRIVE_FILE_ID = '125OsCXEBfGhiLNXyjBULAJKKbVvUNr7Q'
 METODO_COMBINADO = 'MEDIA_GERAL'
 LABEL_COMBINADO = 'MÉDIA GERAL (todos os XAI)'
 
+# Explicadores locais usados para calcular a concordância da opacidade no Sankey
+# (exclui PFI por ser uma técnica de importância global)
+METODOS_CONCORDANCIA_LOCAIS = {'IG', 'LIME', 'SHAP'}
+
 # Paleta usada no gráfico de estabilidade (um método por cor)
 PALETA_METODOS = [
     '#2563eb',
@@ -53,9 +57,9 @@ COR_OUTRAS_FEATURES = '#64748b'
 LABEL_OUTRAS_FEATURES = 'Outras features'
 TOP_N_FEATURES_SANKEY = 5
 
-# Limites de opacidade (alpha) mapeados à concordância entre métodos XAI
-ALPHA_MIN_SANKEY = 0.30  # Translúcido: alta divergência entre explicadores
-ALPHA_MAX_SANKEY = 1.00  # Opaco: concordância total entre métodos XAI
+# Limites de opacidade (alpha) mapeados à concordância entre métodos XAI locais
+ALPHA_MIN_SANKEY = 0.30  # Translúcido: divergência entre IG, LIME e SHAP
+ALPHA_MAX_SANKEY = 1.00  # Opaco: concordância total entre IG, LIME e SHAP
 
 COL_VALOR_FEATURE = 'valor_feature'
 
@@ -91,7 +95,7 @@ def hex_to_rgb_str(hex_color):
 def concordancia_para_alpha(
     concordancia, alpha_min=ALPHA_MIN_SANKEY, alpha_max=ALPHA_MAX_SANKEY
 ):
-    """Mapeia o índice de concordância entre métodos XAI [0, 1] para alpha [0.30, 1.00].
+    """Mapeia o índice de concordância entre métodos XAI locais [0, 1] para alpha [0.30, 1.00].
     - Concordância = 1.0 -> alpha = 1.00 (fluxo totalmente opaco)
     - Concordância baixa -> alpha próximo de 0.30 (fluxo translúcido)
     """
@@ -598,7 +602,6 @@ def construir_beeswarm(
     cd_all = np.vstack(cds)
     inst_all = np.concatenate(insts)
 
-    # Faixa sutil de destaque na linha da feature selecionada para colorir o 2D
     if feature_ativa and feature_ativa in top:
         idx_ativa = top.index(feature_ativa)
         fig.add_hrect(
@@ -609,7 +612,6 @@ def construir_beeswarm(
             line_color='rgba(37, 99, 235, 0.35)',
         )
 
-    # Marcadores clicáveis por linha/feature
     x_min_pad = float(x_all.min()) - 0.08 * max(float(np.ptp(x_all)), 1e-3)
     fig.add_trace(
         go.Scatter(
@@ -666,7 +668,6 @@ def construir_beeswarm(
         )
     )
 
-    # Realce das instâncias selecionadas (anel amarelo)
     if selecionadas:
         mask = np.isin(inst_all, list(selecionadas))
         if mask.any():
@@ -715,7 +716,7 @@ def construir_beeswarm(
 def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
     """Constrói transições do Sankey a partir de df_d6 (todas as instâncias e
     predições) enriquecidas com df_d3 (importância total + feature dominante +
-    concordância entre métodos XAI por instância/época)."""
+    concordância entre métodos XAI locais IG, LIME e SHAP por instância/época)."""
     req_d6 = {'epoca', 'instancia_id', 'classe_real', 'classe_predita'}
     if df_d6 is None or df_d6.empty or not req_d6.issubset(df_d6.columns):
         return pd.DataFrame(), [], pd.DataFrame()
@@ -829,16 +830,21 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                     how='left',
                 )
 
-                # Concordância entre métodos XAI individuais por (época, instância):
-                # proporção dos explicadores que apontam a mesma feature dominante
-                dom_indiv = df_dom[
-                    df_dom['metodo_xai_norm'] != METODO_COMBINADO
+                # Concordância da opacidade calculada EXCLUSIVAMENTE com os
+                # explicadores locais IG, LIME e SHAP (sem influência de PFI global)
+                dom_locais = df_dom[
+                    df_dom['metodo_xai_norm'].isin(METODOS_CONCORDANCIA_LOCAIS)
                 ].copy()
-                if not dom_indiv.empty:
-                    n_metodos_ep = dom_indiv.groupby(
+                if dom_locais.empty:
+                    dom_locais = df_dom[
+                        df_dom['metodo_xai_norm'] != METODO_COMBINADO
+                    ].copy()
+
+                if not dom_locais.empty:
+                    n_metodos_ep = dom_locais.groupby(
                         ['epoca', 'instancia_id']
                     )['metodo_xai_norm'].nunique()
-                    cont_feat = dom_indiv.groupby(
+                    cont_feat = dom_locais.groupby(
                         ['epoca', 'instancia_id', 'feature_dominante']
                     )['metodo_xai_norm'].nunique()
                     max_acordo = cont_feat.groupby(
@@ -854,11 +860,16 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                 df_imp_inst['feature_dominante'] = 'N/D'
                 df_imp_inst['peso_feature_dom'] = 0.0
 
-                soma_indiv = df_soma[
-                    df_soma['metodo_xai_norm'] != METODO_COMBINADO
+                soma_locais = df_soma[
+                    df_soma['metodo_xai_norm'].isin(METODOS_CONCORDANCIA_LOCAIS)
                 ].copy()
-                if not soma_indiv.empty:
-                    stats_c = soma_indiv.groupby(['epoca', 'instancia_id'])[
+                if soma_locais.empty:
+                    soma_locais = df_soma[
+                        df_soma['metodo_xai_norm'] != METODO_COMBINADO
+                    ].copy()
+
+                if not soma_locais.empty:
+                    stats_c = soma_locais.groupby(['epoca', 'instancia_id'])[
                         'importancia_total'
                     ].agg(['mean', 'std'])
                     cv = (
@@ -1071,7 +1082,6 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
     if df_trans.empty:
         return pd.DataFrame(), epocas, pd.DataFrame()
 
-    # Agrupamento padrão (Assertividade / Classe / Confiança / Erro)
     df_sankey = (
         df_trans.groupby([
             'metodo_xai',
@@ -1256,12 +1266,12 @@ def construir_legenda_sankey(
             ),
             _swatch('#334155', ALPHA_MAX_SANKEY),
             html.Span(
-                f'Opaco (α={ALPHA_MAX_SANKEY:.2f}): alta concordância XAI',
+                f'Opaco (α={ALPHA_MAX_SANKEY:.2f}): alta concordância (IG, LIME, SHAP)',
                 style={'fontSize': '11px', 'color': '#475569'},
             ),
             _swatch('#334155', ALPHA_MIN_SANKEY),
             html.Span(
-                f'Translúcido (α={ALPHA_MIN_SANKEY:.2f}): divergência entre explicadores',
+                f'Translúcido (α={ALPHA_MIN_SANKEY:.2f}): divergência (IG, LIME, SHAP)',
                 style={'fontSize': '11px', 'color': '#475569'},
             ),
         ],
@@ -1712,7 +1722,6 @@ ABA_XAI = dbc.Tab(
     children=[
         html.Div(
             [
-                # 1. Sankey com botões Assertividade | Feature dominante + Legenda
                 dbc.Row([
                     coluna(
                         card_grafico(
@@ -1725,7 +1734,6 @@ ABA_XAI = dbc.Tab(
                         )
                     )
                 ]),
-                # 2. Espaço 2D + Beeswarm
                 dbc.Row([
                     coluna(
                         card_grafico(
@@ -1747,7 +1755,6 @@ ABA_XAI = dbc.Tab(
                         largura_pct='46.67%',
                     ),
                 ]),
-                # 3. Heatmap + Estabilidade
                 dbc.Row([
                     coluna(
                         card_grafico(
@@ -1767,7 +1774,6 @@ ABA_XAI = dbc.Tab(
                         largura_pct='46.67%',
                     ),
                 ]),
-                # 4. Tabela Auxiliar de Instâncias
                 dbc.Row([
                     coluna(
                         dbc.Card(
@@ -1996,7 +2002,6 @@ def update_options(dataset_sel):
     )
 
 
-# CALLBACK PARA FEATURE SELECIONADA (APENAS VIA BEESWARM)
 @app.callback(
     Output('store-feature-selecionada', 'data'),
     [
@@ -2094,7 +2099,6 @@ def _obter_fluxos_sankey_filtrados(
     return df_s_fil, m_alvo, []
 
 
-# CALLBACK CENTRAL DE ESTADO DE INSTÂNCIAS
 @app.callback(
     [
         Output('store-instancias-selecionadas', 'data'),
@@ -2158,7 +2162,6 @@ def gerenciar_estado_selecao(
 
     selected_ids = []
 
-    # 1. CLIQUE NO BEESWARM
     if (
         triggered_id == 'beeswarm-graph'
         and clickDataBeeswarm
@@ -2175,7 +2178,6 @@ def gerenciar_estado_selecao(
             else:
                 return [inst_id], inst_id
 
-    # 2. SELEÇÃO VIA SANKEY
     if (
         triggered_id == 'sankey-graph'
         and clickDataSankey
@@ -2205,7 +2207,6 @@ def gerenciar_estado_selecao(
 
                 return ids_sankey, None
 
-    # 3. SELEÇÃO VIA BRUSHING NO SPATIAL SCATTER (2D)
     if triggered_id == 'dim-scatter-graph':
         if (
             selectedDataScatter is not None
@@ -2233,7 +2234,6 @@ def gerenciar_estado_selecao(
                     return [], None
                 return [inst_id], None
 
-    # 4. SELEÇÃO VIA TABELA
     if (
         triggered_id == 'dim-tabela-instancias'
         and selected_rows_table
@@ -2247,7 +2247,6 @@ def gerenciar_estado_selecao(
     return state_selected_ids or [], state_last_box
 
 
-# CALLBACK PRINCIPAL DOS GRÁFICOS
 @app.callback(
     [
         Output('performance-graph', 'figure'),
@@ -2450,7 +2449,7 @@ def update_all_graphs(
     )
 
     # ----------------------------------------------------
-    # 3. HEATMAP DE IMPORTÂNCIA (Utiliza valores normalizados)
+    # 3. HEATMAP DE IMPORTÂNCIA
     # ----------------------------------------------------
     fig_heat = go.Figure()
     heat_label = 'MÉDIA GERAL' if is_comb else str(metodo_sel).upper()
@@ -2899,7 +2898,7 @@ def update_all_graphs(
         badge_feat_style = {'display': 'none'}
 
     # ----------------------------------------------------
-    # 5. BEESWARM DE ATRIBUIÇÕES XAI (Valores Originais)
+    # 5. BEESWARM DE ATRIBUIÇÕES XAI
     # ----------------------------------------------------
     epoca_beeswarm = epoca_proj_sel if epoca_proj_sel else 1
     fig_beeswarm = construir_beeswarm(
@@ -2935,7 +2934,6 @@ def update_all_graphs(
         )
         classes_unicas = [0, 1]
 
-        # Calcula percentual de acerto por época (para exibir abaixo de cada coluna)
         acc_por_epoca = {}
         if (
             not df_pred_ep.empty
@@ -3007,8 +3005,6 @@ def update_all_graphs(
                 )
             )
 
-        # Normalização relativa da concordância entre os fluxos exibidos para
-        # explorar todo o intervalo [ALPHA_MIN_SANKEY, ALPHA_MAX_SANKEY] = [0.30, 1.00]
         if 'concordancia_xai' in df_filtered_s.columns:
             conc_series = pd.to_numeric(
                 df_filtered_s['concordancia_xai'], errors='coerce'
@@ -3040,8 +3036,6 @@ def update_all_graphs(
             c_orig = int(row['classe_origem'])
             c_dest = int(row['classe_destino'])
 
-            # Opacidade (alpha) ajustada dinamicamente entre 0.30 e 1.00
-            # conforme a concordância entre os métodos XAI
             conc_bruta = float(conc_series.loc[idx_row])
             conc_norm = float(conc_norm_series.loc[idx_row])
             alpha = concordancia_para_alpha(conc_norm)
@@ -3074,8 +3068,8 @@ def update_all_graphs(
                     f'<b>Fluxo de Decisão:</b> {rotulo_macro_fluxo}<br>'
                     f'<b>Subfluxo:</b> {feat_grp}<br>'
                     f'<b>Qtd Instâncias:</b> {val_fluxo}<br>'
-                    f'<b>Concordância Métodos XAI:</b> {conc_bruta*100:.1f}%'
-                    f' (opacidade α = {alpha:.2f})<br>'
+                    f'<b>Concordância (IG, LIME, SHAP):</b>'
+                    f' {conc_bruta*100:.1f}% (opacidade α = {alpha:.2f})<br>'
                     f'<b>Importância da Feature / Instância (Média):</b>'
                     f' {imp_feat_media:.4f} (Soma: {soma_imp_feat:.2f})<br>'
                     f'<b>Mudança de Feature Líder:</b> {pct_mudou_fluxo:.1f}%<br>'
@@ -3123,8 +3117,8 @@ def update_all_graphs(
                     f' {map_cls.get(c_dest)}<br>'
                     f'<b>Assertividade:</b> {status_assert}<br>'
                     f'<b>Qtd Instâncias:</b> {val_fluxo}<br>'
-                    f'<b>Concordância Métodos XAI:</b> {conc_bruta*100:.1f}%'
-                    f' (opacidade α = {alpha:.2f})<br>'
+                    f'<b>Concordância (IG, LIME, SHAP):</b>'
+                    f' {conc_bruta*100:.1f}% (opacidade α = {alpha:.2f})<br>'
                     f'<b>Exemplo ID:</b> #{row["exemplo_instancia"]}<br>'
                     f'<b>Confiança Média:</b> {conf*100:.1f}%<br>'
                     f'<b>Importância Média XAI:</b>'
