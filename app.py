@@ -44,9 +44,9 @@ COR_COMBINADO = '#111827'
 PALETA_FEATURES_SANKEY = [
     '#2563eb',  # Top 1 - Azul
     '#d97706',  # Top 2 - Laranja/Âmbar
-    '#0d9488',  # Top 3 - Verde-água / Teal
+    '#0d9488',  # Top 3 - Verde-água
     '#9333ea',  # Top 4 - Roxo
-    '#e11d48',  # Top 5 - Carmesim / Rosa escuro
+    '#e11d48',  # Top 5 - Rosa
     '#64748b',  # 6ª (Outras features) - Cinza ardósia
 ]
 COR_OUTRAS_FEATURES = '#64748b'
@@ -1266,10 +1266,9 @@ def construir_legenda_sankey(
 
     if cor_sankey_sel == 'assertividade':
         itens_assert = [
-            ('#10b981', 'Acerto Mantido (Verde Esmeralda)'),
-            ('#059669', 'Acerto Corrigido (Verde Intenso)'),
-            ('#f59e0b', 'Instabilidade / Novo Erro (Âmbar)'),
-            ('#ef4444', 'Erro Persistente (Vermelho)'),
+            ('#10b981', 'Acerto Mantido'),
+            ('#f59e0b', 'Instabilidade / Novo Erro'),
+            ('#ef4444', 'Erro Persistente'),
         ]
         itens = [
             html.Span([_swatch(cor), html.Span(lbl)], style=estilo_item)
@@ -2240,11 +2239,6 @@ def update_all_graphs(
         else df_d6
     )
 
-    # CORREÇÃO: o CSV de projeção tem uma linha por (época, instância, método XAI).
-    # A predição do modelo é a mesma para todos os métodos, então para matriz de
-    # confusão / métricas / distribuição de erros usamos UMA linha por instância
-    # por época. Sem isso, cada instância era contada 4x (SHAP, LIME, IG, PFI),
-    # e a matriz não batia com o Sankey (que já conta uma vez por instância).
     df_pred_ep = (
         df_d6_orig.drop_duplicates(['epoca', 'instancia_id'])
         if (not df_d6_orig.empty and 'instancia_id' in df_d6_orig.columns)
@@ -2870,17 +2864,77 @@ def update_all_graphs(
         )
         classes_unicas = [0, 1]
 
+        # Calcula percentual de acerto por época (para exibir abaixo de cada coluna)
+        acc_por_epoca = {}
+        if (
+            not df_pred_ep.empty
+            and {'epoca', 'classe_real', 'classe_predita'}.issubset(
+                df_pred_ep.columns
+            )
+        ):
+            for ep_val, grp_ep in df_pred_ep.groupby('epoca'):
+                y_r = pd.to_numeric(grp_ep['classe_real'], errors='coerce')
+                y_p = pd.to_numeric(grp_ep['classe_predita'], errors='coerce')
+                valido = y_r.notna() & y_p.notna()
+                if valido.any():
+                    acc_por_epoca[int(ep_val)] = (
+                        float((y_r[valido] == y_p[valido]).mean()) * 100.0
+                    )
+        if not df_d2.empty and 'epoca' in df_d2.columns:
+            acc_col_d2 = (
+                'accuracy'
+                if 'accuracy' in df_d2.columns
+                else (df_d2.columns[1] if len(df_d2.columns) > 1 else None)
+            )
+            if acc_col_d2:
+                for _, r_d2 in df_d2.iterrows():
+                    ep_d2 = pd.to_numeric(r_d2['epoca'], errors='coerce')
+                    ac_d2 = pd.to_numeric(r_d2[acc_col_d2], errors='coerce')
+                    if (
+                        pd.notna(ep_d2)
+                        and pd.notna(ac_d2)
+                        and int(ep_d2) not in acc_por_epoca
+                    ):
+                        val_pct = float(ac_d2) * (100.0 if ac_d2 <= 1.0 else 1.0)
+                        acc_por_epoca[int(ep_d2)] = val_pct
+
         node_labels, node_x = [], []
         node_dict = {}
+        anotacoes_epocas = []
 
         for i_ep, ep in enumerate(epocas_unicas):
+            x_pos = 0.02 + 0.96 * (i_ep / max(1, len(epocas_unicas) - 1))
             for i_cl, cl in enumerate(classes_unicas):
                 node_id = len(node_labels)
                 node_dict[f'E{ep}_C{cl}'] = node_id
                 nome_classe = map_cls.get(cl, f'Classe {cl}')
                 node_labels.append(f'Época {ep}<br>{nome_classe}')
-                x_pos = 0.02 + 0.96 * (i_ep / max(1, len(epocas_unicas) - 1))
                 node_x.append(x_pos)
+
+            pct_ep = acc_por_epoca.get(int(ep))
+            txt_rodape_ep = (
+                f'Ép {ep} · acerto {pct_ep:.0f}%'
+                if pct_ep is not None
+                else f'Ép {ep}'
+            )
+            x_anchor = (
+                'left'
+                if i_ep == 0
+                else ('right' if i_ep == len(epocas_unicas) - 1 else 'center')
+            )
+            anotacoes_epocas.append(
+                dict(
+                    x=x_pos,
+                    y=-0.045,
+                    xref='paper',
+                    yref='paper',
+                    xanchor=x_anchor,
+                    yanchor='top',
+                    text=txt_rodape_ep,
+                    showarrow=False,
+                    font=dict(size=12, color='#475569'),
+                )
+            )
 
         sources, targets, values, link_colors, hover_texts = [], [], [], [], []
         for _, row in df_filtered_s.iterrows():
@@ -2944,17 +2998,14 @@ def update_all_graphs(
                 acertou_orig = c_orig == c_real
                 acertou_dest = c_dest == c_real
 
-                if acertou_orig and acertou_dest:
-                    status_assert = 'Acerto Mantido (Verde Esmeralda)'
+                if acertou_dest:
+                    status_assert = 'Acerto Mantido'
                     rgb_assert = '16, 185, 129'
-                elif not acertou_orig and acertou_dest:
-                    status_assert = 'Acerto Corrigido (Verde Intenso)'
-                    rgb_assert = '5, 150, 105'
                 elif acertou_orig and not acertou_dest:
-                    status_assert = 'Instabilidade / Novo Erro (Âmbar)'
+                    status_assert = 'Instabilidade / Novo Erro'
                     rgb_assert = '245, 158, 11'
                 else:
-                    status_assert = 'Erro Persistente (Vermelho)'
+                    status_assert = 'Erro Persistente'
                     rgb_assert = '239, 68, 68'
 
                 if cor_sankey_sel == 'assertividade':
@@ -3027,7 +3078,8 @@ def update_all_graphs(
                 f' - {label_ds} [{modo_titulo}]'
             ),
             font_size=12,
-            margin=dict(l=20, r=20, t=65, b=35),
+            margin=dict(l=20, r=20, t=65, b=60),
+            annotations=anotacoes_epocas,
             template='plotly_white',
         )
 
