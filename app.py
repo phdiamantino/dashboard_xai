@@ -53,6 +53,10 @@ COR_OUTRAS_FEATURES = '#64748b'
 LABEL_OUTRAS_FEATURES = 'Outras features'
 TOP_N_FEATURES_SANKEY = 5
 
+# Limites de opacidade (alpha) mapeados à concordância entre métodos XAI
+ALPHA_MIN_SANKEY = 0.30  # Translúcido: alta divergência entre explicadores
+ALPHA_MAX_SANKEY = 1.00  # Opaco: concordância total entre métodos XAI
+
 COL_VALOR_FEATURE = 'valor_feature'
 
 COLUNAS_CONHECIDAS = {
@@ -82,6 +86,19 @@ def hex_to_rgb_str(hex_color):
     hex_color = hex_color.lstrip('#')
     r, g, b = tuple(int(hex_color[i : i + 2], 16) for i in (0, 2, 4))
     return f'{r}, {g}, {b}'
+
+
+def concordancia_para_alpha(
+    concordancia, alpha_min=ALPHA_MIN_SANKEY, alpha_max=ALPHA_MAX_SANKEY
+):
+    """Mapeia o índice de concordância entre métodos XAI [0, 1] para alpha [0.30, 1.00].
+    - Concordância = 1.0 -> alpha = 1.00 (fluxo totalmente opaco)
+    - Concordância baixa -> alpha próximo de 0.30 (fluxo translúcido)
+    """
+    if concordancia is None or not np.isfinite(concordancia):
+        return float((alpha_min + alpha_max) / 2.0)
+    c_clip = float(np.clip(concordancia, 0.0, 1.0))
+    return float(alpha_min + (alpha_max - alpha_min) * c_clip)
 
 
 def preparar_dados():
@@ -164,8 +181,6 @@ MAPA_DATASET = {
 
 def Mapeamento_classes_dataset(dataset_name):
     if dataset_name == 'breast_cancer':
-        # sklearn.load_breast_cancer: target 0 = malignant, 1 = benign
-        # (o notebook usa class_names = ['Maligno', 'Benigno'])
         return {0: 'Maligno', 1: 'Benigno'}
     elif dataset_name == 'wine_quality':
         return {0: 'Baixa Qualidade', 1: 'Alta Qualidade'}
@@ -699,8 +714,8 @@ def construir_beeswarm(
 
 def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
     """Constrói transições do Sankey a partir de df_d6 (todas as instâncias e
-    predições) enriquecidas com df_d3 (importância total + feature dominante
-    e respectiva importância por instância)."""
+    predições) enriquecidas com df_d3 (importância total + feature dominante +
+    concordância entre métodos XAI por instância/época)."""
     req_d6 = {'epoca', 'instancia_id', 'classe_real', 'classe_predita'}
     if df_d6 is None or df_d6.empty or not req_d6.issubset(df_d6.columns):
         return pd.DataFrame(), [], pd.DataFrame()
@@ -731,6 +746,9 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
             'feature_dominante',
             'peso_feature_dom',
         ]
+    )
+    df_conc_ep_inst = pd.DataFrame(
+        columns=['epoca', 'instancia_id', 'concordancia_metodos']
     )
 
     if (
@@ -810,10 +828,48 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                     on=['metodo_xai_norm', 'epoca', 'instancia_id'],
                     how='left',
                 )
+
+                # Concordância entre métodos XAI individuais por (época, instância):
+                # proporção dos explicadores que apontam a mesma feature dominante
+                dom_indiv = df_dom[
+                    df_dom['metodo_xai_norm'] != METODO_COMBINADO
+                ].copy()
+                if not dom_indiv.empty:
+                    n_metodos_ep = dom_indiv.groupby(
+                        ['epoca', 'instancia_id']
+                    )['metodo_xai_norm'].nunique()
+                    cont_feat = dom_indiv.groupby(
+                        ['epoca', 'instancia_id', 'feature_dominante']
+                    )['metodo_xai_norm'].nunique()
+                    max_acordo = cont_feat.groupby(
+                        level=['epoca', 'instancia_id']
+                    ).max()
+                    df_conc_ep_inst = (
+                        (max_acordo / n_metodos_ep.replace(0, 1))
+                        .rename('concordancia_metodos')
+                        .reset_index()
+                    )
             else:
                 df_imp_inst = df_soma
                 df_imp_inst['feature_dominante'] = 'N/D'
                 df_imp_inst['peso_feature_dom'] = 0.0
+
+                soma_indiv = df_soma[
+                    df_soma['metodo_xai_norm'] != METODO_COMBINADO
+                ].copy()
+                if not soma_indiv.empty:
+                    stats_c = soma_indiv.groupby(['epoca', 'instancia_id'])[
+                        'importancia_total'
+                    ].agg(['mean', 'std'])
+                    cv = (
+                        stats_c['std'].fillna(0.0)
+                        / stats_c['mean'].replace(0, np.nan)
+                    ).fillna(0.0)
+                    df_conc_ep_inst = (
+                        (1.0 / (1.0 + cv))
+                        .rename('concordancia_metodos')
+                        .reset_index()
+                    )
 
             df_imp_inst['feature_dominante'] = (
                 df_imp_inst['feature_dominante'].fillna('N/D').astype(str)
@@ -891,6 +947,17 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                 imp_m, on=['epoca', 'instancia_id'], how='left'
             )
 
+        if not df_conc_ep_inst.empty:
+            df_m_base = df_m_base.merge(
+                df_conc_ep_inst, on=['epoca', 'instancia_id'], how='left'
+            )
+        if 'concordancia_metodos' not in df_m_base.columns:
+            df_m_base['concordancia_metodos'] = 1.0
+        else:
+            df_m_base['concordancia_metodos'] = pd.to_numeric(
+                df_m_base['concordancia_metodos'], errors='coerce'
+            ).fillna(1.0)
+
         if 'importancia_total' not in df_m_base.columns:
             df_m_base['importancia_total'] = 0.0
         else:
@@ -951,6 +1018,10 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                 c_dest = int(row_d['classe_predita'])
                 c_real = int(row_d['classe_real'])
 
+                conc_o = float(row_o['concordancia_metodos'])
+                conc_d = float(row_d['concordancia_metodos'])
+                conc_inst = float((conc_o + conc_d) / 2.0)
+
                 feat_dom_o = str(row_o['feature_dominante'])
                 feat_dom_d = str(row_d['feature_dominante'])
                 lider_mudou = int(
@@ -990,6 +1061,7 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                         (peso_dom_o + peso_dom_d) / 2.0
                     ),
                     'lider_mudou': lider_mudou,
+                    'concordancia_xai': conc_inst,
                     'confianca_media': float((float(conf_o) + float(conf_d)) / 2.0),
                     'taxa_erro': float(taxa_erro_inst),
                     'importancia_media': float((val_o + val_d) / 2.0),
@@ -1012,6 +1084,7 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
         .agg(
             qtd_instancias=('instancia_id', 'count'),
             soma_importancia=('importancia_media', 'sum'),
+            concordancia_xai=('concordancia_xai', 'mean'),
             confianca_media=('confianca_media', 'mean'),
             taxa_erro=('taxa_erro', 'mean'),
             importancia_media=('importancia_media', 'mean'),
@@ -1047,7 +1120,6 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
 
     df_work = df_trans_filtrado.copy()
 
-    # Garante coluna de importância da feature dominante por instância
     if 'peso_feature_dom_origem' in df_work.columns:
         df_work['_imp_feat_inst'] = pd.to_numeric(
             df_work['peso_feature_dom_origem'], errors='coerce'
@@ -1061,8 +1133,9 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
             df_work['importancia_media'], errors='coerce'
         ).fillna(0.0)
 
-    # Identifica as Top 5 features predominantes no intervalo (ranqueadas por
-    # soma da importância por instância, com desempate por frequência de instâncias)
+    if 'concordancia_xai' not in df_work.columns:
+        df_work['concordancia_xai'] = 1.0
+
     df_valid_feats = df_work[df_work['feature_dominante_origem'] != 'N/D']
     if not df_valid_feats.empty:
         ranking_feats = (
@@ -1082,17 +1155,16 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
         lambda f: f if f in top_set else LABEL_OUTRAS_FEATURES
     )
 
-    # Identifica explicitamente cada um dos 4 macro-fluxos de decisão
     def _codigo_macro_fluxo(row):
         c0 = int(row['classe_origem'])
         c1 = int(row['classe_destino'])
         if c0 == 0 and c1 == 0:
-            return 0  # Classe 0 e se manteve
+            return 0
         elif c0 == 1 and c1 == 1:
-            return 1  # Classe 1 e se manteve
+            return 1
         elif c0 == 0 and c1 == 1:
-            return 2  # Classe 0 e alterou
-        return 3      # Classe 1 e alterou
+            return 2
+        return 3
 
     df_work['macro_fluxo_id'] = df_work.apply(_codigo_macro_fluxo, axis=1)
 
@@ -1114,6 +1186,7 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
             soma_imp_feature_dom=('_imp_feat_inst', 'sum'),
             imp_feature_dom_media=('_imp_feat_inst', 'mean'),
             qtd_lider_mudou=('lider_mudou', 'sum'),
+            concordancia_xai=('concordancia_xai', 'mean'),
             confianca_media=('confianca_media', 'mean'),
             taxa_erro=('taxa_erro', 'mean'),
             importancia_media=('importancia_media', 'mean'),
@@ -1122,7 +1195,6 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
         )
     )
 
-    # Ordena visualmente por época, macro-fluxo (4 grupos) e ranking da feature (Top 1..5 + Outras)
     ordem_feats = {f: idx for idx, f in enumerate(top_features)}
     ordem_feats[LABEL_OUTRAS_FEATURES] = len(top_features)
     df_ag['_feat_ord'] = df_ag['feature_grupo'].map(ordem_feats).fillna(len(top_features))
@@ -1162,17 +1234,39 @@ def construir_legenda_sankey(
         'gap': '6px',
     }
 
-    def _swatch(cor_hex):
+    def _swatch(cor_hex, alpha=1.0):
+        rgb = hex_to_rgb_str(cor_hex)
         return html.Span(
             style={
                 'display': 'inline-block',
                 'width': '12px',
                 'height': '12px',
                 'borderRadius': '3px',
-                'backgroundColor': cor_hex,
+                'backgroundColor': f'rgba({rgb}, {alpha:.2f})',
+                'border': '1px solid rgba(51, 65, 85, 0.25)',
                 'flexShrink': '0',
             }
         )
+
+    indicador_opacidade = html.Span(
+        [
+            html.Span(
+                '|',
+                style={'color': '#cbd5e1', 'marginRight': '4px'},
+            ),
+            _swatch('#334155', ALPHA_MAX_SANKEY),
+            html.Span(
+                f'Opaco (α={ALPHA_MAX_SANKEY:.2f}): alta concordância XAI',
+                style={'fontSize': '11px', 'color': '#475569'},
+            ),
+            _swatch('#334155', ALPHA_MIN_SANKEY),
+            html.Span(
+                f'Translúcido (α={ALPHA_MIN_SANKEY:.2f}): divergência entre explicadores',
+                style={'fontSize': '11px', 'color': '#475569'},
+            ),
+        ],
+        style={**estilo_item, 'marginLeft': 'auto'},
+    )
 
     if cor_sankey_sel == 'feature_dominante':
         if (
@@ -1197,7 +1291,6 @@ def construir_legenda_sankey(
         )
         total_geral = max(1, int(totais_feat.sum()))
 
-        # Mantém ordem Top 1..5 e por último "Outras features"
         lista_ordenada = list(top_features or [])
         if (
             LABEL_OUTRAS_FEATURES in totais_feat.index
@@ -1235,6 +1328,7 @@ def construir_legenda_sankey(
                     style=estilo_item,
                 )
             )
+        itens.append(indicador_opacidade)
         return html.Div(itens, style=estilo_container), mapa_cores
 
     if cor_sankey_sel == 'assertividade':
@@ -1247,6 +1341,7 @@ def construir_legenda_sankey(
             html.Span([_swatch(cor), html.Span(lbl)], style=estilo_item)
             for cor, lbl in itens_assert
         ]
+        itens.append(indicador_opacidade)
         return html.Div(itens, style=estilo_container), {}
 
     if cor_sankey_sel == 'classe':
@@ -1261,6 +1356,7 @@ def construir_legenda_sankey(
                 [_swatch('#f97316'), html.Span(f'Origem: {lbl_c1}')],
                 style=estilo_item,
             ),
+            indicador_opacidade,
         ]
         return html.Div(itens, style=estilo_container), {}
 
@@ -1274,6 +1370,7 @@ def construir_legenda_sankey(
                 [_swatch('#10b981'), html.Span('Alta Confiança')],
                 style=estilo_item,
             ),
+            indicador_opacidade,
         ]
         return html.Div(itens, style=estilo_container), {}
 
@@ -1286,6 +1383,7 @@ def construir_legenda_sankey(
             [_swatch('#ef4444'), html.Span('Alta Taxa de Erro')],
             style=estilo_item,
         ),
+        indicador_opacidade,
     ]
     return html.Div(itens, style=estilo_container), {}
 
@@ -2909,8 +3007,24 @@ def update_all_graphs(
                 )
             )
 
+        # Normalização relativa da concordância entre os fluxos exibidos para
+        # explorar todo o intervalo [ALPHA_MIN_SANKEY, ALPHA_MAX_SANKEY] = [0.30, 1.00]
+        if 'concordancia_xai' in df_filtered_s.columns:
+            conc_series = pd.to_numeric(
+                df_filtered_s['concordancia_xai'], errors='coerce'
+            ).fillna(1.0)
+        else:
+            conc_series = pd.Series(1.0, index=df_filtered_s.index)
+
+        c_min = float(conc_series.min())
+        c_max = float(conc_series.max())
+        if (c_max - c_min) > 1e-12:
+            conc_norm_series = (conc_series - c_min) / (c_max - c_min)
+        else:
+            conc_norm_series = conc_series.clip(0.0, 1.0)
+
         sources, targets, values, link_colors, hover_texts = [], [], [], [], []
-        for _, row in df_filtered_s.iterrows():
+        for idx_row, row in df_filtered_s.iterrows():
             src_key = f"E{row['epoca_origem']}_C{row['classe_origem']}"
             tgt_key = f"E{row['epoca_destino']}_C{row['classe_destino']}"
 
@@ -2919,13 +3033,18 @@ def update_all_graphs(
 
             sources.append(node_dict[src_key])
             targets.append(node_dict[tgt_key])
-            # Largura do fluxo mantida como a quantidade de instâncias
             val_fluxo = int(row['qtd_instancias'])
             values.append(val_fluxo)
 
             conf = float(row['confianca_media'])
             c_orig = int(row['classe_origem'])
             c_dest = int(row['classe_destino'])
+
+            # Opacidade (alpha) ajustada dinamicamente entre 0.30 e 1.00
+            # conforme a concordância entre os métodos XAI
+            conc_bruta = float(conc_series.loc[idx_row])
+            conc_norm = float(conc_norm_series.loc[idx_row])
+            alpha = concordancia_para_alpha(conc_norm)
 
             if cor_sankey_sel == 'feature_dominante':
                 feat_grp = str(row['feature_grupo'])
@@ -2945,7 +3064,6 @@ def update_all_graphs(
                 soma_imp_feat = float(row.get('soma_imp_feature_dom', 0.0))
                 qtd_mudou = int(row.get('qtd_lider_mudou', 0))
                 pct_mudou_fluxo = (qtd_mudou / max(1, val_fluxo)) * 100.0
-                alpha = 0.75
                 link_colors.append(f'rgba({rgb_str}, {alpha:.2f})')
 
                 hover_text = (
@@ -2956,16 +3074,17 @@ def update_all_graphs(
                     f'<b>Fluxo de Decisão:</b> {rotulo_macro_fluxo}<br>'
                     f'<b>Subfluxo:</b> {feat_grp}<br>'
                     f'<b>Qtd Instâncias:</b> {val_fluxo}<br>'
+                    f'<b>Concordância Métodos XAI:</b> {conc_bruta*100:.1f}%'
+                    f' (opacidade α = {alpha:.2f})<br>'
                     f'<b>Importância da Feature / Instância (Média):</b>'
                     f' {imp_feat_media:.4f} (Soma: {soma_imp_feat:.2f})<br>'
-                    f' ({pct_mudou_fluxo:.1f}%)<br>'
+                    f'<b>Mudança de Feature Líder:</b> {pct_mudou_fluxo:.1f}%<br>'
                     f'<b>Exemplo ID:</b> #{row["exemplo_instancia"]}<br>'
                     f'<b>Importância Total Média XAI:</b>'
                     f' {row["importancia_media"]:.4f}'
                 )
                 hover_texts.append(hover_text)
             else:
-                alpha = max(0.35, min(0.85, conf))
                 c_real = int(row['classe_real'])
                 acertou_orig = c_orig == c_real
                 acertou_dest = c_dest == c_real
@@ -3004,6 +3123,8 @@ def update_all_graphs(
                     f' {map_cls.get(c_dest)}<br>'
                     f'<b>Assertividade:</b> {status_assert}<br>'
                     f'<b>Qtd Instâncias:</b> {val_fluxo}<br>'
+                    f'<b>Concordância Métodos XAI:</b> {conc_bruta*100:.1f}%'
+                    f' (opacidade α = {alpha:.2f})<br>'
                     f'<b>Exemplo ID:</b> #{row["exemplo_instancia"]}<br>'
                     f'<b>Confiança Média:</b> {conf*100:.1f}%<br>'
                     f'<b>Importância Média XAI:</b>'
