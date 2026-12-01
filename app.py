@@ -1235,33 +1235,6 @@ def construir_legenda_sankey(
                     style=estilo_item,
                 )
             )
-
-        # Indicador de mudança de feature líder
-        qtd_mudou = (
-            int(df_fluxos_exibidos['qtd_lider_mudou'].sum())
-            if 'qtd_lider_mudou' in df_fluxos_exibidos.columns
-            else 0
-        )
-        pct_mudou = (qtd_mudou / total_geral) * 100.0
-        itens.append(
-            html.Span(
-                [
-                    html.Span(
-                        '◆',
-                        style={
-                            'color': '#475569',
-                            'fontSize': '13px',
-                            'lineHeight': '1',
-                        },
-                    ),
-                    html.Span(
-                        f'feature líder mudou ({pct_mudou:.1f}%)',
-                        style={'fontWeight': '500', 'color': '#475569'},
-                    ),
-                ],
-                style={**estilo_item, 'marginLeft': '6px'},
-            )
-        )
         return html.Div(itens, style=estilo_container), mapa_cores
 
     if cor_sankey_sel == 'assertividade':
@@ -2981,11 +2954,10 @@ def update_all_graphs(
                     f'<b>Transição:</b> Época {row["epoca_origem"]}'
                     f' &rarr; Época {row["epoca_destino"]}<br>'
                     f'<b>Fluxo de Decisão:</b> {rotulo_macro_fluxo}<br>'
-                    f'<b>Subfluxo (Feature Predominante):</b> {feat_grp}<br>'
-                    f'<b>Qtd Instâncias (Largura):</b> {val_fluxo}<br>'
+                    f'<b>Subfluxo:</b> {feat_grp}<br>'
+                    f'<b>Qtd Instâncias:</b> {val_fluxo}<br>'
                     f'<b>Importância da Feature / Instância (Média):</b>'
                     f' {imp_feat_media:.4f} (Soma: {soma_imp_feat:.2f})<br>'
-                    f'<b>◆ Feature líder mudou:</b> {qtd_mudou} de {val_fluxo}'
                     f' ({pct_mudou_fluxo:.1f}%)<br>'
                     f'<b>Exemplo ID:</b> #{row["exemplo_instancia"]}<br>'
                     f'<b>Importância Total Média XAI:</b>'
