@@ -1665,7 +1665,7 @@ SIDEBAR = dbc.Col(
                 ),
                 html.Hr(style={'borderColor': '#cbd5e1', 'margin': '10px 0'}),
                 html.H6(
-                    'Controles 2D / Beeswarm',
+                    'Controles por Épocas Individuais',
                     style={
                         'fontWeight': 'bold',
                         'color': '#1e293b',
