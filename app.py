@@ -58,7 +58,7 @@ LABEL_OUTRAS_FEATURES = 'Outras features'
 TOP_N_FEATURES_SANKEY = 5
 
 # Limites de opacidade (alpha) mapeados à concordância entre métodos XAI locais
-ALPHA_MIN_SANKEY = 0.30  # Translúcido: divergência entre IG, LIME e SHAP
+ALPHA_MIN_SANKEY = 0.40  # Translúcido: divergência entre IG, LIME e SHAP
 ALPHA_MAX_SANKEY = 1.00  # Opaco: concordância total entre IG, LIME e SHAP
 
 COL_VALOR_FEATURE = 'valor_feature'
@@ -95,10 +95,6 @@ def hex_to_rgb_str(hex_color):
 def concordancia_para_alpha(
     concordancia, alpha_min=ALPHA_MIN_SANKEY, alpha_max=ALPHA_MAX_SANKEY
 ):
-    """Mapeia o índice de concordância entre métodos XAI locais [0, 1] para alpha [0.30, 1.00].
-    - Concordância = 1.0 -> alpha = 1.00 (fluxo totalmente opaco)
-    - Concordância baixa -> alpha próximo de 0.30 (fluxo translúcido)
-    """
     if concordancia is None or not np.isfinite(concordancia):
         return float((alpha_min + alpha_max) / 2.0)
     c_clip = float(np.clip(concordancia, 0.0, 1.0))
