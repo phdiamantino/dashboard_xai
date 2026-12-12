@@ -15,7 +15,10 @@ from dash import Input, Output, State, callback_context, dash_table, dcc, html
 from sklearn.decomposition import PCA
 from sklearn.metrics import (
     confusion_matrix,
+    mean_absolute_error,
+    mean_squared_error,
     precision_recall_fscore_support,
+    r2_score,
     roc_auc_score,
 )
 
@@ -39,6 +42,16 @@ PALETA_METODOS = [
     '#ca8a04',
 ]
 COR_COMBINADO = '#111827'
+
+# Paleta para classes (suporta binário, multiclasse 3+ e faixas de regressão)
+PALETA_CLASSES = [
+    '#2563eb',  # Classe 0 - Azul
+    '#f97316',  # Classe 1 - Laranja
+    '#059669',  # Classe 2 - Esmeralda
+    '#9333ea',  # Classe 3 - Roxo
+    '#e11d48',  # Classe 4 - Rosa
+    '#0891b2',  # Classe 5 - Ciano
+]
 
 # Paleta para Features Dominantes no Sankey (Top 5 + Outras features)
 PALETA_FEATURES_SANKEY = [
@@ -143,7 +156,7 @@ COLORSCALE_BLUES_20 = [
 # Escala azul -> vermelho no estilo do beeswarm do SHAP
 COLORSCALE_BEESWARM = [[0.0, '#008bfb'], [1.0, '#ff0051']]
 
-# Escala divergente para atribuições de feature no 2D (Negativo/Classe 0 -> Neutro -> Positivo/Classe 1)
+# Escala divergente para atribuições de feature no 2D
 COLORSCALE_ATRIBUICAO_2D = [
     [0.0, '#008bfb'],
     [0.5, '#f8fafc'],
@@ -159,29 +172,59 @@ MAPA_DATASET = {
         'arquivo_d3': 'explicacoes_instancias_breast_cancer.csv',
         'label': 'Breast Cancer Wisconsin',
         'modelo_id': 'MLP_5L_BREAST_CANCER',
+        'task': 'binary',
     },
-    'wine_quality': {
-        'arquivo_d6': 'projecao_tsne_epocas_wine_quality.csv',
-        'arquivo_d3': 'explicacoes_instancias_wine_quality.csv',
-        'label': 'Wine Quality (Red/White)',
-        'modelo_id': 'MLP_5L_WINE_QUALITY',
+    'wine': {
+        'arquivo_d6': 'projecao_tsne_epocas_wine.csv',
+        'arquivo_d3': 'explicacoes_instancias_wine.csv',
+        'label': 'Wine (UCI)',
+        'modelo_id': 'MLP_5L_WINE_MULTICLASS',
+        'task': 'multiclass',
     },
-    'german_credit': {
-        'arquivo_d6': 'projecao_tsne_epocas_german_credit.csv',
-        'arquivo_d3': 'explicacoes_instancias_german_credit.csv',
-        'label': 'German Credit (Cost Risk)',
-        'modelo_id': 'MLP_5L_GERMAN_CREDIT',
+    'vertebral_column': {
+        'arquivo_d6': 'projecao_tsne_epocas_vertebral_column.csv',
+        'arquivo_d3': 'explicacoes_instancias_vertebral_column.csv',
+        'label': 'Vertebral Column (UCI)',
+        'modelo_id': 'MLP_5L_VERTEBRAL_COLUMN',
+        'task': 'multiclass',
+    },
+    'seeds': {
+        'arquivo_d6': 'projecao_tsne_epocas_seeds.csv',
+        'arquivo_d3': 'explicacoes_instancias_seeds.csv',
+        'label': 'Seeds (UCI)',
+        'modelo_id': 'MLP_5L_SEEDS',
+        'task': 'multiclass',
+    },
+    'energy_efficiency': {
+        'arquivo_d6': 'projecao_tsne_epocas_energy_efficiency.csv',
+        'arquivo_d3': 'explicacoes_instancias_energy_efficiency.csv',
+        'label': 'Energy Efficiency (UCI)',
+        'modelo_id': 'MLP_5L_ENERGY_EFFICIENCY',
+        'task': 'regression_multi',
     },
 }
+
+
+def is_dataset_regressao(dataset_name):
+    return MAPA_DATASET.get(dataset_name, {}).get('task') == 'regression_multi'
 
 
 def Mapeamento_classes_dataset(dataset_name):
     if dataset_name == 'breast_cancer':
         return {0: 'Maligno', 1: 'Benigno'}
-    elif dataset_name == 'wine_quality':
-        return {0: 'Baixa Qualidade', 1: 'Alta Qualidade'}
-    elif dataset_name == 'german_credit':
-        return {0: 'Alto Risco', 1: 'Bom Crédito'}
+    elif dataset_name == 'wine':
+        return {0: 'Classe 1', 1: 'Classe 2', 2: 'Classe 3'}
+    elif dataset_name == 'vertebral_column':
+        # LabelEncoder ordena alfabeticamente: ['Hernia', 'Normal', 'Spondylolisthesis']
+        return {0: 'Hernia', 1: 'Normal', 2: 'Spondylolisthesis'}
+    elif dataset_name == 'seeds':
+        return {0: 'Variedade 1', 1: 'Variedade 2', 2: 'Variedade 3'}
+    elif dataset_name == 'energy_efficiency':
+        return {
+            0: 'Carga Baixa (Y1)',
+            1: 'Carga Média (Y1)',
+            2: 'Carga Alta (Y1)',
+        }
     return {0: 'Classe 0', 1: 'Classe 1'}
 
 
@@ -289,6 +332,78 @@ def detectar_col_valor_feature(df_cru, dataset_sel):
     return None
 
 
+def _preparar_d6_tarefa(df_d6, dataset_sel):
+    """Adapta df_d6 para suportar classificação binária, multiclasse e regressão.
+    Em regressão (energy_efficiency), preserva valores contínuos em
+    `valor_real_cont`/`valor_predito_cont` e discretiza em 3 faixas (tercis)
+    para compatibilidade com Sankey, matriz de confusão e métricas por faixa."""
+    if df_d6.empty:
+        return df_d6
+
+    df = df_d6.copy()
+    is_reg = is_dataset_regressao(dataset_sel)
+
+    if 'classe_real' in df.columns and 'classe_predita' in df.columns:
+        c_real_num = pd.to_numeric(df['classe_real'], errors='coerce')
+        c_pred_num = pd.to_numeric(df['classe_predita'], errors='coerce')
+
+        if is_reg:
+            df['valor_real_cont'] = c_real_num
+            df['valor_predito_cont'] = c_pred_num
+            if 'erro_predicao' in df.columns:
+                df['erro_continuo'] = pd.to_numeric(
+                    df['erro_predicao'], errors='coerce'
+                ).fillna((c_real_num - c_pred_num).abs())
+            else:
+                df['erro_continuo'] = (c_real_num - c_pred_num).abs()
+
+            valid_vals = c_real_num.dropna()
+            if len(valid_vals) > 0:
+                q33, q66 = np.nanpercentile(valid_vals, [33.33, 66.67])
+                if q66 - q33 < 1e-9:
+                    med = float(np.nanmedian(valid_vals))
+                    bins = [-np.inf, med, np.inf]
+                    labels = [0, 1]
+                else:
+                    bins = [-np.inf, q33, q66, np.inf]
+                    labels = [0, 1, 2]
+                df['classe_real'] = (
+                    pd.cut(c_real_num, bins=bins, labels=labels)
+                    .astype(float)
+                    .fillna(0)
+                    .astype(int)
+                )
+                df['classe_predita'] = (
+                    pd.cut(c_pred_num, bins=bins, labels=labels)
+                    .astype(float)
+                    .fillna(0)
+                    .astype(int)
+                )
+            else:
+                df['classe_real'] = 0
+                df['classe_predita'] = 0
+
+            df['erro_predicao'] = (
+                df['classe_real'] != df['classe_predita']
+            ).astype(int)
+        else:
+            df['classe_real'] = c_real_num.round().fillna(0).astype(int)
+            df['classe_predita'] = c_pred_num.round().fillna(0).astype(int)
+            if 'erro_predicao' in df.columns:
+                df['erro_predicao'] = (
+                    pd.to_numeric(df['erro_predicao'], errors='coerce')
+                    .round()
+                    .fillna((df['classe_real'] != df['classe_predita']).astype(int))
+                    .astype(int)
+                )
+            else:
+                df['erro_predicao'] = (
+                    df['classe_real'] != df['classe_predita']
+                ).astype(int)
+
+    return df
+
+
 def _d6_combinado(df_d6, df_d3):
     """Projeção 2D do método combinado."""
     req = ['metodo_xai', 'epoca', 'instancia_id']
@@ -334,7 +449,7 @@ def _d6_combinado(df_d6, df_d3):
     return pd.concat([base, comb[base.columns]], ignore_index=True)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=12)
 def carregar_bundle(dataset_sel):
     """Carrega e prepara todos os dados do dataset (com o método combinado)."""
     df_d2 = carregar_csv_seguro('metricas_epocas', dataset_sel)
@@ -400,7 +515,8 @@ def carregar_bundle(dataset_sel):
         )
         df_d4 = df_h
 
-    # D6: projeção do método combinado
+    # D6: prepara classes/faixas + projeção do método combinado
+    df_d6 = _preparar_d6_tarefa(df_d6, dataset_sel)
     df_d6 = _d6_combinado(df_d6, df_d3)
 
     return {
@@ -432,6 +548,8 @@ def serie_estabilidade(df_d5, metodo_sel, metrica_sel, metodos_xai):
             s_max = df_m['valor_metrica'].max()
             if (s_max - s_min) > 1e-12:
                 df_m['valor_metrica'] = (df_m['valor_metrica'] - s_min) / (s_max - s_min)
+        if {'epoca_destino', 'valor_metrica'}.issubset(df_m.columns):
+            df_m = df_m.groupby('epoca_destino', as_index=False)['valor_metrica'].mean()
         return df_m
 
     tipo_upper = df_d5['tipo_metrica'].astype(str).str.upper()
@@ -492,6 +610,7 @@ def construir_beeswarm(
     col_valor_feature=None,
     feature_ativa=None,
     map_cls=None,
+    task='binary',
 ):
     """Beeswarm das atribuições XAI por feature para um método e uma época."""
     fig = go.Figure()
@@ -594,7 +713,6 @@ def construir_beeswarm(
     cd_all = np.vstack(cds)
     inst_all = np.concatenate(insts)
 
-    # Faixa sutil de destaque na linha da feature selecionada para colorir o 2D
     if feature_ativa and feature_ativa in top:
         idx_ativa = top.index(feature_ativa)
         fig.add_hrect(
@@ -605,7 +723,6 @@ def construir_beeswarm(
             line_color='rgba(37, 99, 235, 0.35)',
         )
 
-    # Marcadores clicáveis por linha/feature
     x_min_pad = float(x_all.min()) - 0.08 * max(float(np.ptp(x_all)), 1e-3)
     fig.add_trace(
         go.Scatter(
@@ -662,7 +779,6 @@ def construir_beeswarm(
         )
     )
 
-    # Realce das instâncias selecionadas (anel amarelo)
     if selecionadas:
         mask = np.isin(inst_all, list(selecionadas))
         if mask.any():
@@ -685,13 +801,22 @@ def construir_beeswarm(
         f'<b>▶ {f}</b>' if f == feature_ativa else f for f in top
     ]
 
+    if task == 'regression_multi':
+        eixo_x_titulo = f'Atribuição XAI - {rotulo_escala} (← Menor Y1 | Maior Y1 →)'
+    elif task == 'multiclass':
+        eixo_x_titulo = (
+            f'Atribuição XAI - {rotulo_escala} (Magnitude média entre classes)'
+        )
+    else:
+        eixo_x_titulo = (
+            f'Atribuição XAI - {rotulo_escala} (← {lbl_c0} | {lbl_c1} →)'
+        )
+
     fig.add_vline(x=0, line_width=1, line_color='#94a3b8')
     fig.update_layout(
         title=titulo,
         xaxis=dict(
-            title=(
-                f'Atribuição XAI - {rotulo_escala} (← {lbl_c0} | {lbl_c1} →)'
-            ),
+            title=eixo_x_titulo,
             zeroline=False,
         ),
         yaxis=dict(
@@ -709,9 +834,7 @@ def construir_beeswarm(
 
 
 def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
-    """Constrói transições do Sankey a partir de df_d6 (todas as instâncias e
-    predições) enriquecidas com df_d3 (importância total + feature dominante +
-    concordância entre métodos XAI por instância/época)."""
+    """Constrói transições do Sankey a partir de df_d6 enriquecidas com df_d3."""
     req_d6 = {'epoca', 'instancia_id', 'classe_real', 'classe_predita'}
     if df_d6 is None or df_d6.empty or not req_d6.issubset(df_d6.columns):
         return pd.DataFrame(), [], pd.DataFrame()
@@ -778,7 +901,6 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
 
             metodos_d3 = sorted(d3_tmp['metodo_xai_norm'].unique())
 
-            # Soma total da importância por instância/época
             df_soma = (
                 d3_tmp.groupby(
                     ['metodo_xai_norm', 'epoca', 'instancia_id'], as_index=False
@@ -787,7 +909,6 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                 .rename(columns={'_imp': 'importancia_total'})
             )
 
-            # Feature dominante (maior peso absoluto na instância/época)
             if 'feature' in d3_tmp.columns:
                 d3_feat_agg = (
                     d3_tmp.groupby(
@@ -825,8 +946,6 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
                     how='left',
                 )
 
-                # Concordância entre métodos XAI individuais por (época, instância):
-                # proporção dos explicadores que apontam a mesma feature dominante
                 dom_indiv = df_dom[
                     df_dom['metodo_xai_norm'] != METODO_COMBINADO
                 ].copy()
@@ -1067,7 +1186,6 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
     if df_trans.empty:
         return pd.DataFrame(), epocas, pd.DataFrame()
 
-    # Agrupamento padrão (Assertividade / Classe / Confiança / Erro)
     df_sankey = (
         df_trans.groupby([
             'metodo_xai',
@@ -1093,7 +1211,7 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
     return df_sankey, epocas, df_trans
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=12)
 def obter_sankey(dataset_sel):
     """Sankey processado a partir do bundle unificado do dataset."""
     bundle = carregar_bundle(dataset_sel)
@@ -1103,14 +1221,9 @@ def obter_sankey(dataset_sel):
 
 
 def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SANKEY):
-    """Agrupa as transições nos 4 macro-fluxos de decisão por classe:
-      1) Classe 0 -> Classe 0 (manteve)
-      2) Classe 1 -> Classe 1 (manteve)
-      3) Classe 0 -> Classe 1 (alterou)
-      4) Classe 1 -> Classe 0 (alterou)
-    Dividindo cada um em subfluxos pelas Top 5 features dominantes + 'Outras features'
-    (6ª categoria = somatório das restantes), mantendo a largura do fluxo igual
-    à quantidade de instâncias e agregando a importância da feature por instância."""
+    """Agrupa transições por par (classe_origem, classe_destino) — suportando
+    binário (2 classes) e multiclasse/faixas (3+ classes) — e subdivide pelas
+    Top 5 features dominantes + 'Outras features'."""
     if df_trans_filtrado is None or df_trans_filtrado.empty:
         return pd.DataFrame(), []
 
@@ -1154,13 +1267,8 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
     def _codigo_macro_fluxo(row):
         c0 = int(row['classe_origem'])
         c1 = int(row['classe_destino'])
-        if c0 == 0 and c1 == 0:
-            return 0
-        elif c0 == 1 and c1 == 1:
-            return 1
-        elif c0 == 0 and c1 == 1:
-            return 2
-        return 3
+        # Fluxos que mantêm classe vêm primeiro (0..N), depois os que alteram
+        return (0, c0, c1) if c0 == c1 else (1, c0, c1)
 
     df_work['macro_fluxo_id'] = df_work.apply(_codigo_macro_fluxo, axis=1)
 
@@ -1341,19 +1449,18 @@ def construir_legenda_sankey(
         return html.Div(itens, style=estilo_container), {}
 
     if cor_sankey_sel == 'classe':
-        lbl_c0 = (map_cls or {}).get(0, 'Classe 0')
-        lbl_c1 = (map_cls or {}).get(1, 'Classe 1')
+        cls_keys = sorted((map_cls or {0: 'Classe 0', 1: 'Classe 1'}).keys())
         itens = [
             html.Span(
-                [_swatch('#2563eb'), html.Span(f'Origem: {lbl_c0}')],
+                [
+                    _swatch(PALETA_CLASSES[idx % len(PALETA_CLASSES)]),
+                    html.Span(f'Origem: {map_cls.get(k, f"Classe {k}")}'),
+                ],
                 style=estilo_item,
-            ),
-            html.Span(
-                [_swatch('#f97316'), html.Span(f'Origem: {lbl_c1}')],
-                style=estilo_item,
-            ),
-            indicador_opacidade,
+            )
+            for idx, k in enumerate(cls_keys)
         ]
+        itens.append(indicador_opacidade)
         return html.Div(itens, style=estilo_container), {}
 
     if cor_sankey_sel == 'confianca':
@@ -1502,7 +1609,6 @@ BADGE_LIMPAR_FEATURE = dbc.Badge(
     },
 )
 
-# Botões segmentados no cabeçalho do Sankey (Assertividade | Feature dominante)
 BOTOES_MODO_SANKEY = dbc.ButtonGroup(
     [
         dbc.Button(
@@ -1529,7 +1635,6 @@ BOTOES_MODO_SANKEY = dbc.ButtonGroup(
     size='sm',
 )
 
-# Seleção da forma de ordenar (ranking) as features do heatmap
 CONTROLE_HEATMAP_ORDEM = html.Div(
     [
         html.Label('Ordenar features por:', style=ESTILO_LABEL),
@@ -1560,8 +1665,8 @@ TABELA_INSTANCIAS = dash_table.DataTable(
         {'name': 'Instância ID', 'id': 'instancia_id'},
         {'name': 'Época', 'id': 'epoca'},
         {'name': 'Método XAI', 'id': 'metodo_xai'},
-        {'name': 'Classe Real', 'id': 'classe_real'},
-        {'name': 'Classe Predita', 'id': 'classe_predita'},
+        {'name': 'Classe / Alvo Real', 'id': 'classe_real'},
+        {'name': 'Classe / Alvo Predito', 'id': 'classe_predita'},
         {'name': 'Erro Predição', 'id': 'erro_predicao'},
         {'name': 'Coord X', 'id': 'tsne_dim_1'},
         {'name': 'Coord Y', 'id': 'tsne_dim_2'},
@@ -1601,8 +1706,16 @@ SIDEBAR = dbc.Col(
                     'dropdown-dataset',
                     [
                         {'label': 'Breast Cancer', 'value': 'breast_cancer'},
-                        {'label': 'Wine Quality', 'value': 'wine_quality'},
-                        {'label': 'German Credit', 'value': 'german_credit'},
+                        {'label': 'Wine', 'value': 'wine'},
+                        {
+                            'label': 'Vertebral Column',
+                            'value': 'vertebral_column',
+                        },
+                        {'label': 'Seeds', 'value': 'seeds'},
+                        {
+                            'label': 'Energy Efficiency',
+                            'value': 'energy_efficiency',
+                        },
                     ],
                     'breast_cancer',
                 ),
@@ -1708,7 +1821,6 @@ ABA_XAI = dbc.Tab(
     children=[
         html.Div(
             [
-                # 1. Sankey com botões Assertividade | Feature dominante + Legenda
                 dbc.Row([
                     coluna(
                         card_grafico(
@@ -1721,7 +1833,6 @@ ABA_XAI = dbc.Tab(
                         )
                     )
                 ]),
-                # 2. Espaço 2D + Beeswarm
                 dbc.Row([
                     coluna(
                         card_grafico(
@@ -1743,7 +1854,6 @@ ABA_XAI = dbc.Tab(
                         largura_pct='46.67%',
                     ),
                 ]),
-                # 3. Heatmap + Estabilidade
                 dbc.Row([
                     coluna(
                         card_grafico(
@@ -1763,7 +1873,6 @@ ABA_XAI = dbc.Tab(
                         largura_pct='46.67%',
                     ),
                 ]),
-                # 4. Tabela Auxiliar de Instâncias
                 dbc.Row([
                     coluna(
                         dbc.Card(
@@ -1795,7 +1904,7 @@ ABA_VALIDACAO = dbc.Tab(
                 dbc.Row([
                     coluna(
                         card_grafico(
-                            'Evolução da Performance do Modelo (Acurácia &'
+                            'Evolução da Performance do Modelo (Desempenho &'
                             ' Loss)',
                             'performance-graph',
                             '400px',
@@ -1805,7 +1914,7 @@ ABA_VALIDACAO = dbc.Tab(
                 dbc.Row([
                     coluna(
                         card_grafico(
-                            'Matriz de Confusão (Época Selecionada)',
+                            'Matriz de Confusão / Faixas (Época Selecionada)',
                             'confusion-matrix-graph',
                             '360px',
                         ),
@@ -1813,8 +1922,8 @@ ABA_VALIDACAO = dbc.Tab(
                     ),
                     coluna(
                         card_grafico(
-                            'Métricas de Classificação (Precision, Recall, F1 &'
-                            ' AUC)',
+                            'Métricas por Classe / Faixa (Precision, Recall, F1'
+                            ' & AUC)',
                             'class-metrics-graph',
                             '360px',
                         ),
@@ -1824,7 +1933,8 @@ ABA_VALIDACAO = dbc.Tab(
                 dbc.Row([
                     coluna(
                         card_grafico(
-                            'Distribuição dos Erros de Predição Por Classe',
+                            'Distribuição dos Erros de Predição Por Classe /'
+                            ' Faixa',
                             'error-distribution-graph',
                             '380px',
                         )
@@ -1992,7 +2102,6 @@ def update_options(dataset_sel):
     )
 
 
-# CALLBACK PARA FEATURE SELECIONADA (APENAS VIA BEESWARM)
 @app.callback(
     Output('store-feature-selecionada', 'data'),
     [
@@ -2043,8 +2152,6 @@ def gerenciar_feature_selecionada(
 def _obter_fluxos_sankey_filtrados(
     dataset_sel, metodo_sel, epocas_sel, cor_sankey_sel
 ):
-    """Retorna o DataFrame de fluxos exatamente na mesma ordem renderizada no Sankey
-    (e a lista ordenada das Top 5 features quando em modo feature_dominante)."""
     df_sankey_proc, _, df_trans_proc = obter_sankey(dataset_sel)
     m_alvo_norm = str(metodo_sel or METODO_COMBINADO).upper().strip()
 
@@ -2090,7 +2197,6 @@ def _obter_fluxos_sankey_filtrados(
     return df_s_fil, m_alvo, []
 
 
-# CALLBACK CENTRAL DE ESTADO DE INSTÂNCIAS
 @app.callback(
     [
         Output('store-instancias-selecionadas', 'data'),
@@ -2154,7 +2260,6 @@ def gerenciar_estado_selecao(
 
     selected_ids = []
 
-    # 1. CLIQUE NO BEESWARM
     if (
         triggered_id == 'beeswarm-graph'
         and clickDataBeeswarm
@@ -2171,7 +2276,6 @@ def gerenciar_estado_selecao(
             else:
                 return [inst_id], inst_id
 
-    # 2. SELEÇÃO VIA SANKEY
     if (
         triggered_id == 'sankey-graph'
         and clickDataSankey
@@ -2201,7 +2305,6 @@ def gerenciar_estado_selecao(
 
                 return ids_sankey, None
 
-    # 3. SELEÇÃO VIA BRUSHING NO SPATIAL SCATTER (2D)
     if triggered_id == 'dim-scatter-graph':
         if (
             selectedDataScatter is not None
@@ -2229,7 +2332,6 @@ def gerenciar_estado_selecao(
                     return [], None
                 return [inst_id], None
 
-    # 4. SELEÇÃO VIA TABELA
     if (
         triggered_id == 'dim-tabela-instancias'
         and selected_rows_table
@@ -2243,7 +2345,6 @@ def gerenciar_estado_selecao(
     return state_selected_ids or [], state_last_box
 
 
-# CALLBACK PRINCIPAL DOS GRÁFICOS
 @app.callback(
     [
         Output('performance-graph', 'figure'),
@@ -2312,7 +2413,10 @@ def update_all_graphs(
         else df_d6_orig
     )
 
-    label_ds = MAPA_DATASET.get(dataset_sel, {}).get('label', dataset_sel.upper())
+    ds_info = MAPA_DATASET.get(dataset_sel, {})
+    label_ds = ds_info.get('label', dataset_sel.upper())
+    task_ds = ds_info.get('task', 'binary')
+    is_reg = is_dataset_regressao(dataset_sel)
     map_cls = Mapeamento_classes_dataset(dataset_sel)
 
     is_comb = metodo_sel == METODO_COMBINADO
@@ -2334,6 +2438,10 @@ def update_all_graphs(
     # 1. GRAPH 1: PERFORMANCE DO MODELO
     # ----------------------------------------------------
     fig_perf = go.Figure()
+    nome_metrica_perf = 'R² Médio Validação' if is_reg else 'Acurácia Validação'
+    eixo_y1_perf = 'R² Médio' if is_reg else 'Acurácia'
+    eixo_y2_perf = 'MSE (Loss)' if is_reg else 'Loss (Perda)'
+
     if not df_d2.empty:
         acc_col = (
             'accuracy'
@@ -2348,7 +2456,7 @@ def update_all_graphs(
                     x=df_d2['epoca'],
                     y=df_d2[acc_col],
                     mode='lines+markers',
-                    name='Acurácia Validação',
+                    name=nome_metrica_perf,
                     line=dict(color='#059669', width=2.5),
                 )
             )
@@ -2367,9 +2475,9 @@ def update_all_graphs(
     fig_perf.update_layout(
         title=f'Desempenho Preditivo do Modelo - {label_ds}',
         xaxis=dict(title='Época'),
-        yaxis=dict(title='Acurácia', rangemode='tozero'),
+        yaxis=dict(title=eixo_y1_perf, rangemode='tozero' if not is_reg else 'normal'),
         yaxis2=dict(
-            title='Loss (Perda)',
+            title=eixo_y2_perf,
             overlaying='y',
             side='right',
             showgrid=False,
@@ -2655,13 +2763,16 @@ def update_all_graphs(
                 pivot_pca = df_exp_ep.pivot_table(
                     index='instancia_id', columns='feature', values='valor_atribuicao'
                 ).fillna(0)
-                pca = PCA(n_components=2)
-                res_pca = pca.fit_transform(pivot_pca.values)
-                pca_df = pd.DataFrame(
-                    res_pca, index=pivot_pca.index, columns=['dim_1', 'dim_2']
-                ).reset_index()
-                df_sub = df_sub.merge(pca_df, on='instancia_id', how='left')
-                x_col, y_col = 'dim_1', 'dim_2'
+                if len(pivot_pca) >= 2 and pivot_pca.shape[1] >= 2:
+                    pca = PCA(n_components=2)
+                    res_pca = pca.fit_transform(pivot_pca.values)
+                    pca_df = pd.DataFrame(
+                        res_pca, index=pivot_pca.index, columns=['dim_1', 'dim_2']
+                    ).reset_index()
+                    df_sub = df_sub.merge(pca_df, on='instancia_id', how='left')
+                    x_col, y_col = 'dim_1', 'dim_2'
+                else:
+                    x_col, y_col = 'tsne_dim_1', 'tsne_dim_2'
             else:
                 x_col, y_col = 'tsne_dim_1', 'tsne_dim_2'
 
@@ -2753,9 +2864,12 @@ def update_all_graphs(
                     )
 
             if feat_aplicada is None:
-                lbl_c0 = map_cls.get(0, 'Classe 0')
-                lbl_c1 = map_cls.get(1, 'Classe 1')
-                mapa_cores_classes = {lbl_c0: '#2563eb', lbl_c1: '#f97316'}
+                cls_keys_sorted = sorted(map_cls.keys())
+                ordem_nomes_cls = [map_cls[k] for k in cls_keys_sorted]
+                mapa_cores_classes = {
+                    map_cls[k]: PALETA_CLASSES[idx % len(PALETA_CLASSES)]
+                    for idx, k in enumerate(cls_keys_sorted)
+                }
 
                 if cor_proj_sel == 'erro_predicao':
                     df_sub['cor_label'] = df_sub['erro_predicao'].map(
@@ -2784,7 +2898,7 @@ def update_all_graphs(
                         color='classe_real_nome',
                         color_discrete_map=mapa_cores_classes,
                         labels={'classe_real_nome': 'Classe real'},
-                        category_orders={'classe_real_nome': [lbl_c0, lbl_c1]},
+                        category_orders={'classe_real_nome': ordem_nomes_cls},
                         custom_data=[
                             'instancia_id',
                             'classe_real_nome',
@@ -2800,7 +2914,7 @@ def update_all_graphs(
                         color='classe_predita_nome',
                         color_discrete_map=mapa_cores_classes,
                         labels={'classe_predita_nome': 'Classe predita'},
-                        category_orders={'classe_predita_nome': [lbl_c0, lbl_c1]},
+                        category_orders={'classe_predita_nome': ordem_nomes_cls},
                         custom_data=[
                             'instancia_id',
                             'classe_real_nome',
@@ -2895,7 +3009,7 @@ def update_all_graphs(
         badge_feat_style = {'display': 'none'}
 
     # ----------------------------------------------------
-    # 5. BEESWARM DE ATRIBUIÇÕES XAI (Valores Originais)
+    # 5. BEESWARM DE ATRIBUIÇÕES XAI
     # ----------------------------------------------------
     epoca_beeswarm = epoca_proj_sel if epoca_proj_sel else 1
     fig_beeswarm = construir_beeswarm(
@@ -2908,10 +3022,11 @@ def update_all_graphs(
         col_valor_feature=col_valor_feature,
         feature_ativa=feat_aplicada,
         map_cls=map_cls,
+        task=task_ds,
     )
 
     # ----------------------------------------------------
-    # 6. SANKEY TEMPORAL (ASSERTIVIDADE OU FEATURE DOMINANTE)
+    # 6. SANKEY TEMPORAL (BINÁRIO, MULTICLASSE E FAIXAS)
     # ----------------------------------------------------
     fig_sankey = go.Figure()
     legenda_sankey_ui, mapa_cores_features = construir_legenda_sankey(
@@ -2929,9 +3044,13 @@ def update_all_graphs(
                 )
             )
         )
-        classes_unicas = [0, 1]
+        classes_presentes = (
+            set(df_filtered_s['classe_origem'].astype(int))
+            .union(set(df_filtered_s['classe_destino'].astype(int)))
+            .union(set(map_cls.keys()))
+        )
+        classes_unicas = sorted(classes_presentes)
 
-        # Calcula percentual de acerto por época (para exibir abaixo de cada coluna)
         acc_por_epoca = {}
         if (
             not df_pred_ep.empty
@@ -3003,8 +3122,6 @@ def update_all_graphs(
                 )
             )
 
-        # Normalização relativa da concordância entre os fluxos exibidos para
-        # explorar todo o intervalo [ALPHA_MIN_SANKEY, ALPHA_MAX_SANKEY] = [0.30, 1.00]
         if 'concordancia_xai' in df_filtered_s.columns:
             conc_series = pd.to_numeric(
                 df_filtered_s['concordancia_xai'], errors='coerce'
@@ -3036,8 +3153,6 @@ def update_all_graphs(
             c_orig = int(row['classe_origem'])
             c_dest = int(row['classe_destino'])
 
-            # Opacidade (alpha) ajustada dinamicamente entre 0.30 e 1.00
-            # conforme a concordância entre os métodos XAI
             conc_bruta = float(conc_series.loc[idx_row])
             conc_norm = float(conc_norm_series.loc[idx_row])
             alpha = concordancia_para_alpha(conc_norm)
@@ -3098,9 +3213,8 @@ def update_all_graphs(
                 if cor_sankey_sel == 'assertividade':
                     base_rgb = rgb_assert
                 elif cor_sankey_sel == 'classe':
-                    base_rgb = (
-                        '37, 99, 235' if c_orig == 0 else '249, 115, 22'
-                    )
+                    cor_cls_hex = PALETA_CLASSES[c_orig % len(PALETA_CLASSES)]
+                    base_rgb = hex_to_rgb_str(cor_cls_hex)
                 elif cor_sankey_sel == 'confianca':
                     base_rgb = f'{int(255*(1-conf))}, {int(200*conf)}, 150'
                 else:
@@ -3173,7 +3287,7 @@ def update_all_graphs(
         )
 
     # ----------------------------------------------------
-    # 7. MATRIZ DE CONFUSÃO
+    # 7. MATRIZ DE CONFUSÃO (2x2 OU NxN)
     # ----------------------------------------------------
     fig_cm = go.Figure()
     epoca_alvo_val = epoca_proj_sel if epoca_proj_sel else 1
@@ -3186,9 +3300,11 @@ def update_all_graphs(
         ):
             y_true = df_ep_val['classe_real'].astype(int)
             y_pred = df_ep_val['classe_predita'].astype(int)
-            cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
-
-            labels_cls = [map_cls.get(0, 'Classe 0'), map_cls.get(1, 'Classe 1')]
+            cls_ids = sorted(
+                set(map_cls.keys()).union(set(y_true)).union(set(y_pred))
+            )
+            cm = confusion_matrix(y_true, y_pred, labels=cls_ids)
+            labels_cls = [map_cls.get(k, f'Classe {k}') for k in cls_ids]
 
             fig_cm = px.imshow(
                 cm,
@@ -3197,7 +3313,11 @@ def update_all_graphs(
                 y=labels_cls,
                 color_continuous_scale='Blues',
                 zmin=0,
-                labels=dict(x='Classe Predita', y='Classe Real', color='Frequência'),
+                labels=dict(
+                    x='Predição' if not is_reg else 'Faixa Predita (Y1)',
+                    y='Real' if not is_reg else 'Faixa Real (Y1)',
+                    color='Frequência',
+                ),
             )
             fig_cm.update_layout(
                 title=f'Matriz de Confusão (Época {epoca_alvo_val})',
@@ -3206,7 +3326,7 @@ def update_all_graphs(
             )
 
     # ----------------------------------------------------
-    # 8. MÉTRICAS DE CLASSIFICAÇÃO
+    # 8. MÉTRICAS POR CLASSE / FAIXA
     # ----------------------------------------------------
     fig_class_metrics = go.Figure()
     if not df_pred_ep.empty:
@@ -3218,38 +3338,57 @@ def update_all_graphs(
         ):
             y_true = df_ep_val['classe_real'].astype(int)
             y_pred = df_ep_val['classe_predita'].astype(int)
+            cls_ids = sorted(
+                set(map_cls.keys()).union(set(y_true)).union(set(y_pred))
+            )
 
             p, r, f1, _ = precision_recall_fscore_support(
-                y_true, y_pred, average=None, labels=[0, 1], zero_division=0
+                y_true, y_pred, average=None, labels=cls_ids, zero_division=0
             )
-            try:
-                auc = roc_auc_score(y_true, y_pred)
-            except Exception:
-                auc = 0.5
+
+            if is_reg and {'valor_real_cont', 'valor_predito_cont'}.issubset(
+                df_ep_val.columns
+            ):
+                y_r_c = df_ep_val['valor_real_cont'].dropna()
+                y_p_c = df_ep_val.loc[y_r_c.index, 'valor_predito_cont']
+                r2_ep = r2_score(y_r_c, y_p_c) if len(y_r_c) > 1 else 0.0
+                mae_ep = mean_absolute_error(y_r_c, y_p_c) if len(y_r_c) > 0 else 0.0
+                rmse_ep = (
+                    float(np.sqrt(mean_squared_error(y_r_c, y_p_c)))
+                    if len(y_r_c) > 0
+                    else 0.0
+                )
+                titulo_metricas = (
+                    f'Métricas por Faixa (Época {epoca_alvo_val}) | '
+                    f'R²(Y1): {r2_ep:.3f} | MAE: {mae_ep:.2f} | RMSE: {rmse_ep:.2f}'
+                )
+            else:
+                auc_val = None
+                if not df_d2.empty and {'epoca', 'auc'}.issubset(df_d2.columns):
+                    row_d2_ep = df_d2[df_d2['epoca'] == int(epoca_alvo_val)]
+                    if not row_d2_ep.empty:
+                        auc_val = float(row_d2_ep['auc'].iloc[0])
+                if auc_val is None and len(cls_ids) == 2:
+                    try:
+                        auc_val = roc_auc_score(y_true, y_pred)
+                    except Exception:
+                        auc_val = 0.5
+                auc_str = f' | AUC-ROC: {auc_val:.3f}' if auc_val is not None else ''
+                titulo_metricas = f'Métricas por Classe (Época {epoca_alvo_val}){auc_str}'
 
             categories = ['Precision', 'Recall', 'F1-Score']
-            fig_class_metrics.add_trace(
-                go.Bar(
-                    name=map_cls.get(0, 'Classe 0'),
-                    x=categories,
-                    y=[p[0], r[0], f1[0]],
-                    marker_color='#3b82f6',
+            for idx, cid in enumerate(cls_ids):
+                fig_class_metrics.add_trace(
+                    go.Bar(
+                        name=map_cls.get(cid, f'Classe {cid}'),
+                        x=categories,
+                        y=[p[idx], r[idx], f1[idx]],
+                        marker_color=PALETA_CLASSES[idx % len(PALETA_CLASSES)],
+                    )
                 )
-            )
-            fig_class_metrics.add_trace(
-                go.Bar(
-                    name=map_cls.get(1, 'Classe 1'),
-                    x=categories,
-                    y=[p[1], r[1], f1[1]],
-                    marker_color='#f97316',
-                )
-            )
 
             fig_class_metrics.update_layout(
-                title=(
-                    f'Métricas por Classe (Época {epoca_alvo_val}) | AUC-ROC:'
-                    f' {auc:.3f}'
-                ),
+                title=titulo_metricas,
                 barmode='group',
                 yaxis=dict(range=[0, 1.05], title='Score'),
                 margin=dict(t=40, b=30, l=40, r=20),
@@ -3311,7 +3450,6 @@ def update_all_graphs(
     )
 
 
-# CALLBACK TABELA
 @app.callback(
     Output('dim-tabela-instancias', 'data'),
     [
@@ -3330,6 +3468,9 @@ def update_table_from_store(
     df_d3 = bundle['d3']
     if df_d6.empty:
         return []
+
+    is_reg = is_dataset_regressao(dataset_sel)
+    map_cls = Mapeamento_classes_dataset(dataset_sel)
 
     epoca_alvo = (
         epoca_proj_sel
@@ -3365,6 +3506,33 @@ def update_table_from_store(
                 pca_df = pd.DataFrame(resultado, columns=['dim_1', 'dim_2'])
                 pca_df['instancia_id'] = pivot.index.astype(str)
                 df_sub = df_sub.merge(pca_df, on='instancia_id', how='inner')
+                df_sub['tsne_dim_1'] = df_sub['dim_1']
+                df_sub['tsne_dim_2'] = df_sub['dim_2']
+
+    if is_reg and {'valor_real_cont', 'valor_predito_cont'}.issubset(df_sub.columns):
+        df_sub['classe_real'] = df_sub.apply(
+            lambda r: f"{r['valor_real_cont']:.2f} ({map_cls.get(int(r['classe_real']), '')})",
+            axis=1,
+        )
+        df_sub['classe_predita'] = df_sub.apply(
+            lambda r: f"{r['valor_predito_cont']:.2f} ({map_cls.get(int(r['classe_predita']), '')})",
+            axis=1,
+        )
+        if 'erro_continuo' in df_sub.columns:
+            df_sub['erro_predicao'] = df_sub['erro_continuo'].round(3)
+    else:
+        df_sub['classe_real'] = df_sub['classe_real'].map(
+            lambda c: map_cls.get(int(c), str(c))
+        )
+        df_sub['classe_predita'] = df_sub['classe_predita'].map(
+            lambda c: map_cls.get(int(c), str(c))
+        )
+
+    for col_coord in ['tsne_dim_1', 'tsne_dim_2']:
+        if col_coord in df_sub.columns:
+            df_sub[col_coord] = pd.to_numeric(
+                df_sub[col_coord], errors='coerce'
+            ).round(4)
 
     if instancias_selecionadas and len(instancias_selecionadas) > 0:
         inst_str_list = [str(x) for x in instancias_selecionadas]
