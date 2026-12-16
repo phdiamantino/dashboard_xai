@@ -75,6 +75,7 @@ COL_VALOR_FEATURE = 'valor_feature'
 COLUNAS_CONHECIDAS = {
     'metodo_xai',
     'epoca',
+    'alvo',
     'instancia_id',
     'instance_id',
     'id',
@@ -209,21 +210,36 @@ def is_dataset_regressao(dataset_name):
     return MAPA_DATASET.get(dataset_name, {}).get('task') == 'regression_multi'
 
 
-def Mapeamento_classes_dataset(dataset_name):
+def Mapeamento_classes_dataset(dataset_name, alvo_sel='Y1'):
     if dataset_name == 'breast_cancer':
         return {0: 'Maligno', 1: 'Benigno'}
     elif dataset_name == 'wine':
-        return {0: 'Classe 1', 1: 'Classe 2', 2: 'Classe 3'}
+        return {
+            0: 'Cultivar 1 (Barolo)',
+            1: 'Cultivar 2 (Grignolino)',
+            2: 'Cultivar 3 (Barbera)',
+        }
     elif dataset_name == 'vertebral_column':
         # LabelEncoder ordena alfabeticamente: ['Hernia', 'Normal', 'Spondylolisthesis']
-        return {0: 'Hernia', 1: 'Normal', 2: 'Spondylolisthesis'}
-    elif dataset_name == 'seeds':
-        return {0: 'Variedade 1', 1: 'Variedade 2', 2: 'Variedade 3'}
-    elif dataset_name == 'energy_efficiency':
         return {
-            0: 'Carga Baixa (Y1)',
-            1: 'Carga Média (Y1)',
-            2: 'Carga Alta (Y1)',
+            0: 'Hérnia de Disco',
+            1: 'Normal',
+            2: 'Espondilolistese',
+        }
+    elif dataset_name == 'seeds':
+        return {0: 'Kama', 1: 'Rosa', 2: 'Canadian'}
+    elif dataset_name == 'energy_efficiency':
+        alvo_norm = str(alvo_sel or 'Y1').upper()
+        if alvo_norm == 'Y2':
+            return {
+                0: 'Resfriamento Baixo (Y2)',
+                1: 'Resfriamento Médio (Y2)',
+                2: 'Resfriamento Alto (Y2)',
+            }
+        return {
+            0: 'Aquecimento Baixo (Y1)',
+            1: 'Aquecimento Médio (Y1)',
+            2: 'Aquecimento Alto (Y1)',
         }
     return {0: 'Classe 0', 1: 'Classe 1'}
 
@@ -330,6 +346,57 @@ def detectar_col_valor_feature(df_cru, dataset_sel):
     if len(candidatas) == 1:
         return candidatas[0]
     return None
+
+
+def _filtrar_alvo(df, dataset_sel, alvo_sel):
+    """Filtra o DataFrame pelo alvo ('Y1'/'Y2') quando em regressão multissaída."""
+    if df is None or df.empty or 'alvo' not in df.columns:
+        return df
+    alvos_disp = df['alvo'].astype(str).str.upper().str.strip().unique()
+    if is_dataset_regressao(dataset_sel):
+        alvo_norm = str(alvo_sel or 'Y1').upper().strip()
+        if alvo_norm in alvos_disp:
+            return df[df['alvo'].astype(str).str.upper().str.strip() == alvo_norm].copy()
+        return df[df['alvo'].astype(str).str.upper().str.strip() == alvos_disp[0]].copy()
+    if 'UNICO' in alvos_disp:
+        return df[df['alvo'].astype(str).str.upper().str.strip() == 'UNICO'].copy()
+    return df.copy()
+
+
+def _dispersar_pontos_sobrepostos(df_sub, x_col, y_col):
+    """Evita que instâncias com vetores de explicação idênticos (ex.: PFI ou épocas iniciais)
+    fiquem empilhadas em um único ponto invisível no gráfico 2D."""
+    if df_sub.empty or x_col not in df_sub.columns or y_col not in df_sub.columns:
+        return df_sub
+
+    df = df_sub.copy()
+    xs = pd.to_numeric(df[x_col], errors='coerce').fillna(0.0).to_numpy(dtype=float)
+    ys = pd.to_numeric(df[y_col], errors='coerce').fillna(0.0).to_numpy(dtype=float)
+    n = len(xs)
+    if n < 2:
+        return df
+
+    coords_round = np.column_stack([np.round(xs, 5), np.round(ys, 5)])
+    _, inv_idx, counts = np.unique(
+        coords_round, axis=0, return_inverse=True, return_counts=True
+    )
+
+    if np.any(counts > 1):
+        span_x = max(float(np.ptp(xs)), 1.0)
+        span_y = max(float(np.ptp(ys)), 1.0)
+        rng = np.random.RandomState(42)
+        for grp_id, cnt in enumerate(counts):
+            if cnt > 1:
+                mask = np.where(inv_idx == grp_id)[0]
+                angles = np.linspace(0, 2 * np.pi, cnt, endpoint=False)
+                radii = 0.015 * np.sqrt(np.arange(1, cnt + 1) / cnt)
+                xs[mask] += radii * span_x * np.cos(angles) + rng.normal(0, 1e-4, cnt)
+                ys[mask] += radii * span_y * np.sin(angles) + rng.normal(0, 1e-4, cnt)
+
+        df[x_col] = xs
+        df[y_col] = ys
+
+    return df
 
 
 def _preparar_d6_tarefa(df_d6, dataset_sel):
@@ -449,14 +516,19 @@ def _d6_combinado(df_d6, df_d3):
     return pd.concat([base, comb[base.columns]], ignore_index=True)
 
 
-@lru_cache(maxsize=12)
-def carregar_bundle(dataset_sel):
-    """Carrega e prepara todos os dados do dataset (com o método combinado)."""
+@lru_cache(maxsize=24)
+def carregar_bundle(dataset_sel, alvo_sel='Y1'):
+    """Carrega e prepara todos os dados do dataset e alvo (com o método combinado)."""
     df_d2 = carregar_csv_seguro('metricas_epocas', dataset_sel)
     df_d3 = carregar_csv_seguro('explicacoes_instancias', dataset_sel)
     df_d4 = carregar_csv_seguro('resumo_explicacoes', dataset_sel)
     df_d5 = carregar_csv_seguro('metricas_estabilidade_concordancia', dataset_sel)
     df_d6 = carregar_csv_seguro('projecao_tsne_epocas', dataset_sel)
+
+    df_d3 = _filtrar_alvo(df_d3, dataset_sel, alvo_sel)
+    df_d4 = _filtrar_alvo(df_d4, dataset_sel, alvo_sel)
+    df_d5 = _filtrar_alvo(df_d5, dataset_sel, alvo_sel)
+    df_d6 = _filtrar_alvo(df_d6, dataset_sel, alvo_sel)
 
     col_valor_feature = detectar_col_valor_feature(df_d3, dataset_sel)
 
@@ -611,10 +683,12 @@ def construir_beeswarm(
     feature_ativa=None,
     map_cls=None,
     task='binary',
+    alvo_sel='Y1',
 ):
     """Beeswarm das atribuições XAI por feature para um método e uma época."""
     fig = go.Figure()
-    titulo = f'Beeswarm de Atribuições XAI - {label_metodo} - Época {epoca_alvo}'
+    sufixo_alvo = f' [{alvo_sel}]' if task == 'regression_multi' else ''
+    titulo = f'Beeswarm de Atribuições XAI - {label_metodo}{sufixo_alvo} - Época {epoca_alvo}'
     map_cls = map_cls or {0: 'Classe 0', 1: 'Classe 1'}
     lbl_c0 = map_cls.get(0, 'Classe 0')
     lbl_c1 = map_cls.get(1, 'Classe 1')
@@ -802,7 +876,12 @@ def construir_beeswarm(
     ]
 
     if task == 'regression_multi':
-        eixo_x_titulo = f'Atribuição XAI - {rotulo_escala} (← Menor Y1 | Maior Y1 →)'
+        nome_alvo_eixo = (
+            'Aquecimento (Y1)' if str(alvo_sel).upper() == 'Y1' else 'Resfriamento (Y2)'
+        )
+        eixo_x_titulo = (
+            f'Atribuição XAI - {rotulo_escala} (← Menor {nome_alvo_eixo} | Maior {nome_alvo_eixo} →)'
+        )
     elif task == 'multiclass':
         eixo_x_titulo = (
             f'Atribuição XAI - {rotulo_escala} (Magnitude média entre classes)'
@@ -1211,18 +1290,17 @@ def processar_dados_sankey(df_d6, df_d3, df_d2, normalizar=True):
     return df_sankey, epocas, df_trans
 
 
-@lru_cache(maxsize=12)
-def obter_sankey(dataset_sel):
-    """Sankey processado a partir do bundle unificado do dataset."""
-    bundle = carregar_bundle(dataset_sel)
+@lru_cache(maxsize=24)
+def obter_sankey(dataset_sel, alvo_sel='Y1'):
+    """Sankey processado a partir do bundle unificado do dataset e alvo."""
+    bundle = carregar_bundle(dataset_sel, alvo_sel)
     return processar_dados_sankey(
         bundle['d6'], bundle['d3'], bundle['d2'], normalizar=True
     )
 
 
 def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SANKEY):
-    """Agrupa transições por par (classe_origem, classe_destino) — suportando
-    binário (2 classes) e multiclasse/faixas (3+ classes) — e subdivide pelas
+    """Agrupa transições por par (classe_origem, classe_destino) e subdivide pelas
     Top 5 features dominantes + 'Outras features'."""
     if df_trans_filtrado is None or df_trans_filtrado.empty:
         return pd.DataFrame(), []
@@ -1267,7 +1345,6 @@ def agregar_sankey_feature_dominante(df_trans_filtrado, top_n=TOP_N_FEATURES_SAN
     def _codigo_macro_fluxo(row):
         c0 = int(row['classe_origem'])
         c1 = int(row['classe_destino'])
-        # Fluxos que mantêm classe vêm primeiro (0..N), depois os que alteram
         return (0, c0, c1) if c0 == c1 else (1, c0, c1)
 
     df_work['macro_fluxo_id'] = df_work.apply(_codigo_macro_fluxo, axis=1)
@@ -1705,19 +1782,40 @@ SIDEBAR = dbc.Col(
                     'Dataset:',
                     'dropdown-dataset',
                     [
-                        {'label': 'Breast Cancer', 'value': 'breast_cancer'},
-                        {'label': 'Wine', 'value': 'wine'},
+                        {'label': 'Breast Cancer (Binário)', 'value': 'breast_cancer'},
+                        {'label': 'Wine (3 Cultivares)', 'value': 'wine'},
                         {
-                            'label': 'Vertebral Column',
+                            'label': 'Vertebral Column (3 Patologias)',
                             'value': 'vertebral_column',
                         },
-                        {'label': 'Seeds', 'value': 'seeds'},
+                        {'label': 'Seeds (3 Variedades)', 'value': 'seeds'},
                         {
-                            'label': 'Energy Efficiency',
+                            'label': 'Energy Efficiency (Regressão Y1/Y2)',
                             'value': 'energy_efficiency',
                         },
                     ],
                     'breast_cancer',
+                ),
+                html.Div(
+                    id='container-seletor-alvo',
+                    children=[
+                        campo_dropdown(
+                            'Alvo (Regressão Multissaída):',
+                            'dropdown-alvo-regressao',
+                            [
+                                {
+                                    'label': 'Y1 — Aquecimento (Heating Load)',
+                                    'value': 'Y1',
+                                },
+                                {
+                                    'label': 'Y2 — Resfriamento (Cooling Load)',
+                                    'value': 'Y2',
+                                },
+                            ],
+                            'Y1',
+                        )
+                    ],
+                    style={'display': 'none'},
                 ),
                 campo_dropdown('Método XAI:', 'dropdown-metodo', [], None),
                 campo_dropdown(
@@ -1989,6 +2087,16 @@ app.layout = html.Div([
 
 
 @app.callback(
+    Output('container-seletor-alvo', 'style'),
+    [Input('dropdown-dataset', 'value')],
+)
+def alternar_visibilidade_alvo(dataset_sel):
+    if is_dataset_regressao(dataset_sel):
+        return {'display': 'block'}
+    return {'display': 'none'}
+
+
+@app.callback(
     [
         Output('dropdown-cor-metrica', 'value'),
         Output('btn-sankey-assertividade', 'style'),
@@ -2058,10 +2166,13 @@ def sincronizar_modo_sankey(n_assert, n_feat, cor_atual):
         Output('slider-epocas', 'marks'),
         Output('slider-epocas', 'value'),
     ],
-    [Input('dropdown-dataset', 'value')],
+    [
+        Input('dropdown-dataset', 'value'),
+        Input('dropdown-alvo-regressao', 'value'),
+    ],
 )
-def update_options(dataset_sel):
-    bundle = carregar_bundle(dataset_sel)
+def update_options(dataset_sel, alvo_sel):
+    bundle = carregar_bundle(dataset_sel, alvo_sel)
     df_d3 = bundle['d3']
     df_d6 = bundle['d6']
 
@@ -2109,6 +2220,7 @@ def update_options(dataset_sel):
         Input('badge-limpar-feature', 'n_clicks'),
         Input('dim-dropdown-cor', 'value'),
         Input('dropdown-dataset', 'value'),
+        Input('dropdown-alvo-regressao', 'value'),
         Input('dropdown-metodo', 'value'),
     ],
     [State('store-feature-selecionada', 'data')],
@@ -2118,6 +2230,7 @@ def gerenciar_feature_selecionada(
     btn_limpar_feature,
     cor_proj_sel,
     dataset_sel,
+    alvo_sel,
     metodo_sel,
     feature_atual,
 ):
@@ -2130,6 +2243,7 @@ def gerenciar_feature_selecionada(
         'badge-limpar-feature',
         'dim-dropdown-cor',
         'dropdown-dataset',
+        'dropdown-alvo-regressao',
         'dropdown-metodo',
     ]:
         return None
@@ -2150,9 +2264,9 @@ def gerenciar_feature_selecionada(
 
 
 def _obter_fluxos_sankey_filtrados(
-    dataset_sel, metodo_sel, epocas_sel, cor_sankey_sel
+    dataset_sel, alvo_sel, metodo_sel, epocas_sel, cor_sankey_sel
 ):
-    df_sankey_proc, _, df_trans_proc = obter_sankey(dataset_sel)
+    df_sankey_proc, _, df_trans_proc = obter_sankey(dataset_sel, alvo_sel)
     m_alvo_norm = str(metodo_sel or METODO_COMBINADO).upper().strip()
 
     if cor_sankey_sel == 'feature_dominante':
@@ -2210,6 +2324,7 @@ def _obter_fluxos_sankey_filtrados(
         Input('dim-tabela-instancias', 'selected_rows'),
         Input('badge-limpar-sankey', 'n_clicks'),
         Input('dropdown-dataset', 'value'),
+        Input('dropdown-alvo-regressao', 'value'),
         Input('dropdown-metodo', 'value'),
         Input('dim-dropdown-epoca', 'value'),
         Input('slider-epocas', 'value'),
@@ -2229,6 +2344,7 @@ def gerenciar_estado_selecao(
     selected_rows_table,
     btn_badge_clicks,
     dataset_sel,
+    alvo_sel,
     metodo_sel,
     epoca_proj_sel,
     epocas_sel,
@@ -2245,6 +2361,7 @@ def gerenciar_estado_selecao(
     if triggered_id in [
         'badge-limpar-sankey',
         'dropdown-dataset',
+        'dropdown-alvo-regressao',
         'dropdown-metodo',
         'dim-dropdown-epoca',
         'dropdown-cor-metrica',
@@ -2285,13 +2402,13 @@ def gerenciar_estado_selecao(
         pt_s = clickDataSankey['points'][0]
         if 'pointNumber' in pt_s:
             df_fil, _, _ = _obter_fluxos_sankey_filtrados(
-                dataset_sel, metodo_sel, epocas_sel, cor_sankey_sel
+                dataset_sel, alvo_sel, metodo_sel, epocas_sel, cor_sankey_sel
             )
             if not df_fil.empty and pt_s['pointNumber'] < len(df_fil):
                 row_flow = df_fil.iloc[pt_s['pointNumber']]
                 ids_sankey = [str(x) for x in row_flow['lista_instancias']]
 
-                df_d6 = carregar_bundle(dataset_sel)['d6']
+                df_d6 = carregar_bundle(dataset_sel, alvo_sel)['d6']
                 if not df_d6.empty and 'classe_predita' in df_d6.columns:
                     epoca_check = row_flow['epoca_origem']
                     classe_origem_alvo = row_flow['classe_origem']
@@ -2364,6 +2481,7 @@ def gerenciar_estado_selecao(
     ],
     [
         Input('dropdown-dataset', 'value'),
+        Input('dropdown-alvo-regressao', 'value'),
         Input('dropdown-metodo', 'value'),
         Input('dropdown-metrica-estabilidade', 'value'),
         Input('dropdown-cor-metrica', 'value'),
@@ -2380,6 +2498,7 @@ def gerenciar_estado_selecao(
 )
 def update_all_graphs(
     dataset_sel,
+    alvo_sel,
     metodo_sel,
     metrica_est_sel,
     cor_sankey_sel,
@@ -2393,7 +2512,7 @@ def update_all_graphs(
     clickDataSankey,
     btn_badge_clicks,
 ):
-    bundle = carregar_bundle(dataset_sel)
+    bundle = carregar_bundle(dataset_sel, alvo_sel)
     df_d2 = bundle['d2']
     df_d3 = bundle['d3']
     df_d4 = bundle['d4']
@@ -2417,7 +2536,9 @@ def update_all_graphs(
     label_ds = ds_info.get('label', dataset_sel.upper())
     task_ds = ds_info.get('task', 'binary')
     is_reg = is_dataset_regressao(dataset_sel)
-    map_cls = Mapeamento_classes_dataset(dataset_sel)
+    alvo_norm = str(alvo_sel or 'Y1').upper()
+    map_cls = Mapeamento_classes_dataset(dataset_sel, alvo_norm)
+    sufixo_alvo_titulo = f' [{alvo_norm}]' if is_reg else ''
 
     is_comb = metodo_sel == METODO_COMBINADO
 
@@ -2438,9 +2559,11 @@ def update_all_graphs(
     # 1. GRAPH 1: PERFORMANCE DO MODELO
     # ----------------------------------------------------
     fig_perf = go.Figure()
-    nome_metrica_perf = 'R² Médio Validação' if is_reg else 'Acurácia Validação'
-    eixo_y1_perf = 'R² Médio' if is_reg else 'Acurácia'
-    eixo_y2_perf = 'MSE (Loss)' if is_reg else 'Loss (Perda)'
+    nome_metrica_perf = (
+        'R² Médio Validação (Y1 & Y2)' if is_reg else 'Acurácia Validação'
+    )
+    eixo_y1_perf = 'R² Médio (Y1/Y2)' if is_reg else 'Acurácia'
+    eixo_y2_perf = 'MSE Multissaída (Loss)' if is_reg else 'Loss (Perda)'
 
     if not df_d2.empty:
         acc_col = (
@@ -2542,7 +2665,7 @@ def update_all_graphs(
     fig_stab.update_layout(
         height=538,
         title=(
-            'Consistência Temporal'
+            f'Consistência Temporal{sufixo_alvo_titulo}'
             f' ({metrica_est_sel.upper()}) - Destaque:'
             f' {"MÉDIA GERAL" if is_comb else str(metodo_sel).upper()}'
         ),
@@ -2639,7 +2762,10 @@ def update_all_graphs(
 
                 fig_heat.update_layout(
                     height=500,
-                    title=f'Heatmap de Importância Normalizada ({heat_label}) - {ordem_label}',
+                    title=(
+                        f'Heatmap de Importância Normalizada ({heat_label}{sufixo_alvo_titulo})'
+                        f' - {ordem_label}'
+                    ),
                     xaxis=dict(title='Época'),
                     yaxis=dict(
                         tickmode='array',
@@ -2654,7 +2780,7 @@ def update_all_graphs(
     if not fig_heat.data:
         fig_heat.update_layout(
             height=500,
-            title=f'Heatmap de Importância ({heat_label})',
+            title=f'Heatmap de Importância ({heat_label}{sufixo_alvo_titulo})',
             annotations=[dict(
                 text='Não há dados suficientes para o método selecionado.',
                 x=0.5, y=0.5, xref='paper', yref='paper', showarrow=False
@@ -2670,7 +2796,7 @@ def update_all_graphs(
     instancias_destaque_sankey = []
 
     df_filtered_s, m_alvo, top_feats_sankey = _obter_fluxos_sankey_filtrados(
-        dataset_sel, metodo_sel, epocas_sel, cor_sankey_sel
+        dataset_sel, alvo_norm, metodo_sel, epocas_sel, cor_sankey_sel
     )
 
     if (
@@ -2730,7 +2856,7 @@ def update_all_graphs(
         df_sub = df_d6[
             (df_d6['metodo_xai'].astype(str).str.upper() == str(metodo_sel).upper())
             & (df_d6['epoca'] == int(epoca_alvo))
-        ].copy()
+        ].drop_duplicates('instancia_id').copy()
 
         algo_label = 'PCA conjunto' if (is_comb and algo_sel != 'PCA') else algo_sel
 
@@ -2775,6 +2901,10 @@ def update_all_graphs(
                     x_col, y_col = 'tsne_dim_1', 'tsne_dim_2'
             else:
                 x_col, y_col = 'tsne_dim_1', 'tsne_dim_2'
+
+            # Evita pontos visualmente ocultos por sobreposição exata de coordenadas
+            df_sub = _dispersar_pontos_sobrepostos(df_sub, x_col, y_col)
+            qtd_inst_2d = len(df_sub)
 
             if (
                 feature_selecionada
@@ -2981,7 +3111,8 @@ def update_all_graphs(
             fig_tsne.update_layout(
                 title=(
                     f'Espaço 2D ({algo_label}) - Época {epoca_alvo}'
-                    f' ({"MÉDIA GERAL" if is_comb else metodo_sel}){subtitulo_cor}'
+                    f' ({"MÉDIA GERAL" if is_comb else metodo_sel}{sufixo_alvo_titulo})'
+                    f' · {qtd_inst_2d} instâncias{subtitulo_cor}'
                 ),
                 xaxis=dict(showticklabels=False, title=''),
                 yaxis=dict(showticklabels=False, title=''),
@@ -3023,6 +3154,7 @@ def update_all_graphs(
         feature_ativa=feat_aplicada,
         map_cls=map_cls,
         task=task_ds,
+        alvo_sel=alvo_norm,
     )
 
     # ----------------------------------------------------
@@ -3178,7 +3310,7 @@ def update_all_graphs(
                 link_colors.append(f'rgba({rgb_str}, {alpha:.2f})')
 
                 hover_text = (
-                    f'<b>Dataset:</b> {dataset_sel.upper()}<br>'
+                    f'<b>Dataset:</b> {dataset_sel.upper()}{sufixo_alvo_titulo}<br>'
                     f'<b>Método XAI:</b> {m_alvo}<br>'
                     f'<b>Transição:</b> Época {row["epoca_origem"]}'
                     f' &rarr; Época {row["epoca_destino"]}<br>'
@@ -3224,7 +3356,7 @@ def update_all_graphs(
                 link_colors.append(f'rgba({base_rgb}, {alpha:.2f})')
 
                 hover_text = (
-                    f'<b>Dataset:</b> {dataset_sel.upper()}<br>'
+                    f'<b>Dataset:</b> {dataset_sel.upper()}{sufixo_alvo_titulo}<br>'
                     f'<b>Método XAI:</b> {m_alvo}<br>'
                     f'<b>Transição:</b> Época {row["epoca_origem"]}'
                     f' &rarr; Época {row["epoca_destino"]}<br>'
@@ -3278,7 +3410,7 @@ def update_all_graphs(
             title_text=(
                 'Transições Temporais de Explicações'
                 f' ({"MÉDIA GERAL" if m_alvo == METODO_COMBINADO else m_alvo})'
-                f' - {label_ds} [{modo_titulo}]'
+                f' - {label_ds}{sufixo_alvo_titulo} [{modo_titulo}]'
             ),
             font_size=12,
             margin=dict(l=20, r=20, t=65, b=60),
@@ -3314,13 +3446,13 @@ def update_all_graphs(
                 color_continuous_scale='Blues',
                 zmin=0,
                 labels=dict(
-                    x='Predição' if not is_reg else 'Faixa Predita (Y1)',
-                    y='Real' if not is_reg else 'Faixa Real (Y1)',
+                    x='Predição' if not is_reg else f'Faixa Predita ({alvo_norm})',
+                    y='Real' if not is_reg else f'Faixa Real ({alvo_norm})',
                     color='Frequência',
                 ),
             )
             fig_cm.update_layout(
-                title=f'Matriz de Confusão (Época {epoca_alvo_val})',
+                title=f'Matriz de Confusão (Época {epoca_alvo_val}{sufixo_alvo_titulo})',
                 margin=dict(t=40, b=30, l=60, r=20),
                 template='plotly_white',
             )
@@ -3359,8 +3491,8 @@ def update_all_graphs(
                     else 0.0
                 )
                 titulo_metricas = (
-                    f'Métricas por Faixa (Época {epoca_alvo_val}) | '
-                    f'R²(Y1): {r2_ep:.3f} | MAE: {mae_ep:.2f} | RMSE: {rmse_ep:.2f}'
+                    f'Métricas por Faixa (Época {epoca_alvo_val}{sufixo_alvo_titulo}) | '
+                    f'R²({alvo_norm}): {r2_ep:.3f} | MAE: {mae_ep:.2f} | RMSE: {rmse_ep:.2f}'
                 )
             else:
                 auc_val = None
@@ -3427,7 +3559,10 @@ def update_all_graphs(
         )
         fig_err_dist.update_yaxes(rangemode='tozero')
         fig_err_dist.update_layout(
-            title='Evolução da Distribuição de Erros x Acertos por Classe Real',
+            title=(
+                'Evolução da Distribuição de Erros x Acertos por Classe Real'
+                f'{sufixo_alvo_titulo}'
+            ),
             margin=dict(t=40, b=30, l=40, r=20),
             template='plotly_white',
         )
@@ -3455,22 +3590,29 @@ def update_all_graphs(
     [
         Input('store-instancias-selecionadas', 'data'),
         Input('dropdown-dataset', 'value'),
+        Input('dropdown-alvo-regressao', 'value'),
         Input('dropdown-metodo', 'value'),
         Input('dim-dropdown-epoca', 'value'),
         Input('dim-dropdown-algo', 'value'),
     ],
 )
 def update_table_from_store(
-    instancias_selecionadas, dataset_sel, metodo_sel, epoca_proj_sel, algo_sel
+    instancias_selecionadas,
+    dataset_sel,
+    alvo_sel,
+    metodo_sel,
+    epoca_proj_sel,
+    algo_sel,
 ):
-    bundle = carregar_bundle(dataset_sel)
+    bundle = carregar_bundle(dataset_sel, alvo_sel)
     df_d6 = bundle['d6']
     df_d3 = bundle['d3']
     if df_d6.empty:
         return []
 
     is_reg = is_dataset_regressao(dataset_sel)
-    map_cls = Mapeamento_classes_dataset(dataset_sel)
+    alvo_norm = str(alvo_sel or 'Y1').upper()
+    map_cls = Mapeamento_classes_dataset(dataset_sel, alvo_norm)
 
     epoca_alvo = (
         epoca_proj_sel
@@ -3480,7 +3622,7 @@ def update_table_from_store(
     df_sub = df_d6[
         (df_d6['metodo_xai'].astype(str).str.upper() == str(metodo_sel).upper())
         & (pd.to_numeric(df_d6['epoca'], errors='coerce') == int(epoca_alvo))
-    ].copy()
+    ].drop_duplicates('instancia_id').copy()
 
     if df_sub.empty:
         return []
