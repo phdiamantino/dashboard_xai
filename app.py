@@ -157,15 +157,8 @@ COLORSCALE_BLUES_20 = [
     [1.0, 'rgb(8, 48, 107)'],
 ]
 
-# Escala azul -> vermelho no estilo do beeswarm do SHAP
+# Escala azul -> vermelho no estilo do beeswarm do SHAP (usada também na RD ao selecionar uma feature)
 COLORSCALE_BEESWARM = [[0.0, '#008bfb'], [1.0, '#ff0051']]
-
-# Escala divergente para atribuições de feature no 2D
-COLORSCALE_ATRIBUICAO_2D = [
-    [0.0, '#008bfb'],
-    [0.5, '#f8fafc'],
-    [1.0, '#ff0051'],
-]
 
 # ==========================================
 # 1. MAPEAMENTO, NORMALIZAÇÃO E CARREGAMENTO
@@ -674,6 +667,35 @@ def _jitter_beeswarm(x, n_bins=30, largura_max=0.38):
     return y
 
 
+def _calcular_cor_beeswarm_valores(valores, fallback_x):
+    """Calcula a cor normalizada [0, 1] na mesma lógica visual do Beeswarm:
+    quando há valor original da feature, usa percentis [5, 95] (com fallback p/ min/max se colapsar)."""
+    if valores is not None:
+        v = np.asarray(valores, dtype=float)
+        if np.isfinite(v).any():
+            lo, hi = np.nanpercentile(v, [5, 95])
+            if hi - lo < 1e-12:
+                v_min = float(np.nanmin(v))
+                v_max = float(np.nanmax(v))
+                if v_max - v_min < 1e-12:
+                    c = np.full(len(v), 0.5)
+                else:
+                    c = np.clip((v - v_min) / (v_max - v_min), 0.0, 1.0)
+            else:
+                c = np.clip((v - lo) / (hi - lo), 0.0, 1.0)
+            c = np.where(np.isfinite(c), c, 0.5)
+            v_txt = np.array(
+                [f'{a:.4f}' if np.isfinite(a) else 'n/d' for a in v], dtype=object
+            )
+            return c, v_txt, True
+
+    x = np.asarray(fallback_x, dtype=float)
+    m = float(np.abs(x).max()) if len(x) > 0 else 0.0
+    c = np.abs(x) / m if m > 1e-12 else np.zeros(len(x))
+    v_txt = np.full(len(x), 'n/d', dtype=object)
+    return c, v_txt, False
+
+
 def construir_beeswarm(
     df_d3,
     metodo_sel,
@@ -747,29 +769,20 @@ def construir_beeswarm(
     top = list(imp.index[:MAX_FEATURES_BEESWARM])[::-1]
 
     xs, ys, cores, cds, insts = [], [], [], [], []
+    usou_valor_feature = False
     for i, feat in enumerate(top):
         sub = df[df['feature'] == feat]
         x = sub[col_x].to_numpy(dtype=float)
         y = i + _jitter_beeswarm(x)
 
-        if col_val is not None:
-            v = pd.to_numeric(sub[col_val], errors='coerce').to_numpy(dtype=float)
-            if np.isfinite(v).any():
-                lo, hi = np.nanpercentile(v, [5, 95])
-                if hi - lo < 1e-12:
-                    c = np.full(len(v), 0.5)
-                else:
-                    c = np.clip((v - lo) / (hi - lo), 0, 1)
-                c = np.where(np.isfinite(c), c, 0.5)
-            else:
-                c = np.full(len(v), 0.5)
-            v_txt = np.array(
-                [f'{a:.4f}' if np.isfinite(a) else 'n/d' for a in v], dtype=object
-            )
-        else:
-            m = np.abs(x).max()
-            c = np.abs(x) / m if m > 1e-12 else np.zeros(len(x))
-            v_txt = np.full(len(x), 'n/d', dtype=object)
+        v_raw = (
+            pd.to_numeric(sub[col_val], errors='coerce').to_numpy(dtype=float)
+            if col_val is not None
+            else None
+        )
+        c, v_txt, tem_v = _calcular_cor_beeswarm_valores(v_raw, x)
+        if tem_v:
+            usou_valor_feature = True
 
         xs.append(x)
         ys.append(y)
@@ -818,12 +831,12 @@ def construir_beeswarm(
             showlegend=False,
             hovertemplate=(
                 '<b>Feature:</b> %{customdata[1]}<br>'
-                '<i>Clique para pintar o gráfico 2D com esta feature</i><extra></extra>'
+                '<i>Clique para pintar o gráfico 2D com a paleta de valores desta feature</i><extra></extra>'
             ),
         )
     )
 
-    titulo_cor = 'Valor da feature' if col_val is not None else '|Atribuição|'
+    titulo_cor = 'Valor da feature' if usou_valor_feature else '|Atribuição|'
     fig.add_trace(
         go.Scattergl(
             x=x_all,
@@ -3047,24 +3060,26 @@ def update_all_graphs(
                     df_sub = df_sub.merge(df_feat_ep, on='instancia_id', how='left')
                     df_sub['attr_feature_sel'] = df_sub['attr_feature_sel'].fillna(0.0)
 
-                    if has_val_orig:
-                        df_sub['val_orig_txt'] = df_sub['val_orig_feature_sel'].apply(
-                            lambda v: f'{v:.4f}' if pd.notna(v) else 'n/d'
+                    v_orig_arr = (
+                        df_sub['val_orig_feature_sel'].to_numpy(dtype=float)
+                        if has_val_orig
+                        else None
+                    )
+                    cor_norm_2d, v_txt_arr, tem_val_orig_2d = (
+                        _calcular_cor_beeswarm_valores(
+                            v_orig_arr, df_sub['attr_feature_sel'].to_numpy(dtype=float)
                         )
-                    else:
-                        df_sub['val_orig_txt'] = 'n/d'
-
-                    max_abs = float(df_sub['attr_feature_sel'].abs().max())
-                    if max_abs < 1e-12:
-                        max_abs = 1.0
+                    )
+                    df_sub['cor_beeswarm_2d'] = cor_norm_2d
+                    df_sub['val_orig_txt'] = v_txt_arr
 
                     fig_tsne = px.scatter(
                         df_sub,
                         x=x_col,
                         y=y_col,
-                        color='attr_feature_sel',
-                        color_continuous_scale=COLORSCALE_ATRIBUICAO_2D,
-                        range_color=[-max_abs, max_abs],
+                        color='cor_beeswarm_2d',
+                        color_continuous_scale=COLORSCALE_BEESWARM,
+                        range_color=[0.0, 1.0],
                         custom_data=[
                             'instancia_id',
                             'classe_real_nome',
@@ -3074,10 +3089,18 @@ def update_all_graphs(
                             'val_orig_txt',
                         ],
                     )
+                    titulo_barra_2d = (
+                        f'Valor da feature<br>({feat_aplicada})'
+                        if tem_val_orig_2d
+                        else f'|Atribuição|<br>({feat_aplicada})'
+                    )
                     fig_tsne.update_coloraxes(
                         colorbar=dict(
-                            title=f'Atribuição<br>({feat_aplicada})',
-                            len=0.8,
+                            title=titulo_barra_2d,
+                            tickvals=[0.0, 1.0],
+                            ticktext=['Baixo', 'Alto'],
+                            len=0.75,
+                            thickness=12,
                         )
                     )
                     fig_tsne.update_traces(
@@ -3089,8 +3112,8 @@ def update_all_graphs(
                         hovertemplate=(
                             '<b>Instância ID:</b> #%{customdata[0]}<br>'
                             f'<b>Feature:</b> {feat_aplicada}<br>'
+                            '<b>Valor da feature (cor):</b> %{customdata[5]}<br>'
                             '<b>Atribuição XAI:</b> %{customdata[4]:.4f}<br>'
-                            '<b>Valor da Feature:</b> %{customdata[5]}<br>'
                             '<b>Classe Real:</b> %{customdata[1]} | '
                             '<b>Predita:</b> %{customdata[2]}<extra></extra>'
                         ),
@@ -3209,7 +3232,7 @@ def update_all_graphs(
                     )
 
             subtitulo_cor = (
-                f' | Cor: {feat_aplicada}' if feat_aplicada else ''
+                f' | Valor de {feat_aplicada}' if feat_aplicada else ''
             )
             fig_tsne.update_layout(
                 title=(
