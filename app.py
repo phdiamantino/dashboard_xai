@@ -1917,8 +1917,8 @@ RODAPE_SANKEY = html.Div([
     html.Div(
         [
             dcc.Graph(
-                id='sankey-acuracia-graph',
-                style={'height': '165px', 'minHeight': '165px'},
+                id='sankey-performance-graph',
+                style={'height': '180px', 'minHeight': '180px'},
                 config={'displayModeBar': False},
             )
         ],
@@ -2488,7 +2488,7 @@ def gerenciar_estado_selecao(
         Output('beeswarm-graph', 'figure'),
         Output('sankey-graph', 'figure'),
         Output('sankey-legenda-container', 'children'),
-        Output('sankey-acuracia-graph', 'figure'),
+        Output('sankey-performance-graph', 'figure'),
         Output('confusion-matrix-graph', 'figure'),
         Output('class-metrics-graph', 'figure'),
         Output('error-distribution-graph', 'figure'),
@@ -2583,14 +2583,22 @@ def update_all_graphs(
     eixo_y1_perf = 'R² Médio (Y1/Y2)' if is_reg else 'Acurácia'
     eixo_y2_perf = 'MSE Multissaída (Loss)' if is_reg else 'Loss (Perda)'
 
-    if not df_d2.empty:
-        acc_col = (
-            'accuracy'
-            if 'accuracy' in df_d2.columns
-            else (df_d2.columns[1] if len(df_d2.columns) > 1 else None)
+    acc_col = (
+        'accuracy'
+        if (not df_d2.empty and 'accuracy' in df_d2.columns)
+        else (
+            df_d2.columns[1]
+            if (not df_d2.empty and len(df_d2.columns) > 1)
+            else None
         )
-        loss_col = 'loss_validacao' if 'loss_validacao' in df_d2.columns else None
+    )
+    loss_col = (
+        'loss_validacao'
+        if (not df_d2.empty and 'loss_validacao' in df_d2.columns)
+        else None
+    )
 
+    if not df_d2.empty:
         if acc_col and 'epoca' in df_d2.columns:
             fig_perf.add_trace(
                 go.Scatter(
@@ -3175,10 +3183,10 @@ def update_all_graphs(
     )
 
     # ----------------------------------------------------
-    # 6. SANKEY TEMPORAL + EVOLUÇÃO DA TAXA DE ACERTO
+    # 6. SANKEY TEMPORAL + EVOLUÇÃO DA PERFORMANCE (DESEMPENHO & LOSS)
     # ----------------------------------------------------
     fig_sankey = go.Figure()
-    fig_sankey_acc = go.Figure()
+    fig_sankey_perf = go.Figure()
     legenda_sankey_ui, mapa_cores_features = construir_legenda_sankey(
         cor_sankey_sel,
         df_filtered_s,
@@ -3201,38 +3209,48 @@ def update_all_graphs(
         )
         classes_unicas = sorted(classes_presentes)
 
-        acc_por_epoca = {}
-        if (
-            not df_pred_ep.empty
-            and {'epoca', 'classe_real', 'classe_predita'}.issubset(
-                df_pred_ep.columns
-            )
-        ):
+        perf_por_epoca = {}
+        loss_por_epoca = {}
+        if not df_d2.empty and 'epoca' in df_d2.columns:
+            df_d2_tmp = df_d2.copy()
+            df_d2_tmp['epoca'] = pd.to_numeric(df_d2_tmp['epoca'], errors='coerce')
+            df_d2_tmp = df_d2_tmp.dropna(subset=['epoca'])
+            df_d2_tmp['epoca'] = df_d2_tmp['epoca'].astype(int)
+
+            if acc_col:
+                df_d2_tmp[acc_col] = pd.to_numeric(
+                    df_d2_tmp[acc_col], errors='coerce'
+                )
+                perf_por_epoca = (
+                    df_d2_tmp.dropna(subset=[acc_col])
+                    .groupby('epoca')[acc_col]
+                    .mean()
+                    .to_dict()
+                )
+            if loss_col:
+                df_d2_tmp[loss_col] = pd.to_numeric(
+                    df_d2_tmp[loss_col], errors='coerce'
+                )
+                loss_por_epoca = (
+                    df_d2_tmp.dropna(subset=[loss_col])
+                    .groupby('epoca')[loss_col]
+                    .mean()
+                    .to_dict()
+                )
+
+        if not perf_por_epoca and not df_pred_ep.empty and {
+            'epoca',
+            'classe_real',
+            'classe_predita',
+        }.issubset(df_pred_ep.columns):
             for ep_val, grp_ep in df_pred_ep.groupby('epoca'):
                 y_r = pd.to_numeric(grp_ep['classe_real'], errors='coerce')
                 y_p = pd.to_numeric(grp_ep['classe_predita'], errors='coerce')
                 valido = y_r.notna() & y_p.notna()
                 if valido.any():
-                    acc_por_epoca[int(ep_val)] = (
-                        float((y_r[valido] == y_p[valido]).mean()) * 100.0
+                    perf_por_epoca[int(ep_val)] = float(
+                        (y_r[valido] == y_p[valido]).mean()
                     )
-        if not df_d2.empty and 'epoca' in df_d2.columns:
-            acc_col_d2 = (
-                'accuracy'
-                if 'accuracy' in df_d2.columns
-                else (df_d2.columns[1] if len(df_d2.columns) > 1 else None)
-            )
-            if acc_col_d2:
-                for _, r_d2 in df_d2.iterrows():
-                    ep_d2 = pd.to_numeric(r_d2['epoca'], errors='coerce')
-                    ac_d2 = pd.to_numeric(r_d2[acc_col_d2], errors='coerce')
-                    if (
-                        pd.notna(ep_d2)
-                        and pd.notna(ac_d2)
-                        and int(ep_d2) not in acc_por_epoca
-                    ):
-                        val_pct = float(ac_d2) * (100.0 if ac_d2 <= 1.0 else 1.0)
-                        acc_por_epoca[int(ep_d2)] = val_pct
 
         node_labels, node_x = [], []
         node_dict = {}
@@ -3252,14 +3270,17 @@ def update_all_graphs(
                 node_labels.append(f'Ép {ep}<br>{nome_classe}')
                 node_x.append(x_pos)
 
-            pct_ep = acc_por_epoca.get(int(ep))
+            val_perf_ep = perf_por_epoca.get(int(ep))
             angulo_txt = -25 if n_ep >= 6 else 0
             y_offset = -0.025 if (n_ep >= 8 and i_ep % 2 == 1) else -0.02
-            txt_rodape_ep = (
-                f'Ép {ep} ({pct_ep:.0f}%)'
-                if pct_ep is not None
-                else f'Ép {ep}'
-            )
+            if val_perf_ep is not None and np.isfinite(val_perf_ep):
+                if not is_reg and float(val_perf_ep) <= 1.0:
+                    txt_rodape_ep = f'Ép {ep} ({float(val_perf_ep)*100:.0f}%)'
+                else:
+                    txt_rodape_ep = f'Ép {ep} ({float(val_perf_ep):.2f})'
+            else:
+                txt_rodape_ep = f'Ép {ep}'
+
             anotacoes_epocas.append(
                 dict(
                     x=x_pos,
@@ -3439,61 +3460,136 @@ def update_all_graphs(
             template='plotly_white',
         )
 
-        # Gráfico de linha abaixo da legenda: evolução da taxa de acerto
-        y_acc_vals = [acc_por_epoca.get(int(ep), np.nan) for ep in epocas_unicas]
+        # Gráfico compacto abaixo do Sankey: Evolução da Performance (Desempenho & Loss)
+        y_perf_vals = [
+            float(perf_por_epoca[int(ep)])
+            if int(ep) in perf_por_epoca and np.isfinite(perf_por_epoca[int(ep)])
+            else np.nan
+            for ep in epocas_unicas
+        ]
+        y_loss_vals = [
+            float(loss_por_epoca[int(ep)])
+            if int(ep) in loss_por_epoca and np.isfinite(loss_por_epoca[int(ep)])
+            else np.nan
+            for ep in epocas_unicas
+        ]
         rotulos_ep = [f'Ép {ep}' for ep in epocas_unicas]
-        fig_sankey_acc = go.Figure(
-            data=[
+
+        tracos_sankey_perf = []
+        if np.isfinite(y_perf_vals).any():
+            tracos_sankey_perf.append(
                 go.Scatter(
                     x=x_coords_ep,
-                    y=y_acc_vals,
+                    y=y_perf_vals,
                     mode='lines+markers',
-                    name='Taxa de Acerto (%)',
-                    line=dict(color='#059669', width=2.5),
-                    marker=dict(size=7, color='#059669'),
-                    customdata=list(zip(rotulos_ep, y_acc_vals)),
+                    name=nome_metrica_perf,
+                    line=dict(color='#059669', width=2.2),
+                    marker=dict(size=6, color='#059669'),
+                    customdata=list(zip(rotulos_ep, y_perf_vals)),
                     hovertemplate=(
                         '<b>%{customdata[0]}</b><br>'
-                        '<b>Taxa de Acerto:</b> %{customdata[1]:.1f}%<extra></extra>'
+                        f'<b>{nome_metrica_perf}:</b> %{{customdata[1]:.4f}}<extra></extra>'
                     ),
                 )
-            ]
-        )
-        y_min_acc = max(0.0, float(np.nanmin(y_acc_vals)) - 5.0) if np.isfinite(y_acc_vals).any() else 0.0
-        y_max_acc = min(100.0, float(np.nanmax(y_acc_vals)) + 5.0) if np.isfinite(y_acc_vals).any() else 100.0
-        fig_sankey_acc.update_layout(
-            height=165,
-            title=dict(
-                text='Evolução da Taxa de Acerto por Época (%)',
-                font=dict(size=11, color='#334155'),
-                x=0.01,
-                xanchor='left',
-            ),
-            xaxis=dict(
-                range=[0.0, 1.0],
-                tickmode='array',
-                tickvals=x_coords_ep,
-                ticktext=rotulos_ep,
-                tickfont=dict(size=10, color='#475569'),
-                showgrid=True,
-                gridcolor='#f1f5f9',
-                zeroline=False,
-            ),
-            yaxis=dict(
-                range=[y_min_acc, y_max_acc],
-                ticksuffix='%',
-                tickfont=dict(size=10, color='#475569'),
-                gridcolor='#f1f5f9',
-                zeroline=False,
-            ),
-            margin=dict(l=45, r=20, t=28, b=28),
-            template='plotly_white',
-        )
+            )
+        if np.isfinite(y_loss_vals).any():
+            tracos_sankey_perf.append(
+                go.Scatter(
+                    x=x_coords_ep,
+                    y=y_loss_vals,
+                    mode='lines+markers',
+                    name='Loss Validação',
+                    yaxis='y2',
+                    line=dict(color='#dc2626', width=2.2),
+                    marker=dict(size=6, color='#dc2626'),
+                    customdata=list(zip(rotulos_ep, y_loss_vals)),
+                    hovertemplate=(
+                        '<b>%{customdata[0]}</b><br>'
+                        '<b>Loss Validação:</b> %{customdata[1]:.4f}<extra></extra>'
+                    ),
+                )
+            )
+
+        if tracos_sankey_perf:
+            max_y1 = (
+                float(np.nanmax(y_perf_vals))
+                if np.isfinite(y_perf_vals).any()
+                else 1.0
+            )
+            max_y2 = (
+                float(np.nanmax(y_loss_vals))
+                if np.isfinite(y_loss_vals).any()
+                else 1.0
+            )
+            top_y1 = max(max_y1 * 1.12, 1e-3)
+            top_y2 = max(max_y2 * 1.12, 1e-3)
+
+            fig_sankey_perf = go.Figure(data=tracos_sankey_perf)
+            fig_sankey_perf.update_layout(
+                height=180,
+                title=dict(
+                    text=f'Evolução da Performance do Modelo (Desempenho & Loss) - {label_ds}',
+                    font=dict(size=11, color='#334155'),
+                    x=0.01,
+                    xanchor='left',
+                ),
+                xaxis=dict(
+                    range=[0.0, 1.0],
+                    tickmode='array',
+                    tickvals=x_coords_ep,
+                    ticktext=rotulos_ep,
+                    tickfont=dict(size=10, color='#475569'),
+                    showgrid=True,
+                    gridcolor='#f1f5f9',
+                    zeroline=False,
+                ),
+                yaxis=dict(
+                    range=[0.0, top_y1],
+                    rangemode='tozero',
+                    title=dict(text=eixo_y1_perf, font=dict(size=10, color='#059669')),
+                    tickfont=dict(size=9, color='#059669'),
+                    gridcolor='#f1f5f9',
+                    zeroline=False,
+                ),
+                yaxis2=dict(
+                    range=[0.0, top_y2],
+                    rangemode='tozero',
+                    title=dict(text='Loss', font=dict(size=10, color='#dc2626')),
+                    tickfont=dict(size=9, color='#dc2626'),
+                    overlaying='y',
+                    side='right',
+                    showgrid=False,
+                    zeroline=False,
+                ),
+                legend=dict(
+                    orientation='h',
+                    x=0.99,
+                    xanchor='right',
+                    y=1.18,
+                    yanchor='bottom',
+                    font=dict(size=10),
+                ),
+                margin=dict(l=45, r=45, t=34, b=26),
+                template='plotly_white',
+            )
+        else:
+            fig_sankey_perf.update_layout(
+                height=180,
+                annotations=[dict(
+                    text='Sem métricas de desempenho/loss para o filtro selecionado.',
+                    x=0.5, y=0.5, xref='paper', yref='paper', showarrow=False,
+                    font=dict(size=11, color='#64748b'),
+                )],
+                xaxis=dict(visible=False),
+                yaxis=dict(visible=False),
+                margin=dict(l=20, r=20, t=10, b=10),
+                template='plotly_white',
+            )
     else:
-        fig_sankey_acc.update_layout(
-            height=165,
+        fig_sankey_perf.update_layout(
+            height=180,
             annotations=[dict(
-                text='Sem dados de taxa de acerto para o filtro selecionado.',
+                text='Sem dados de performance para o filtro selecionado.',
                 x=0.5, y=0.5, xref='paper', yref='paper', showarrow=False,
                 font=dict(size=11, color='#64748b'),
             )],
@@ -3704,7 +3800,7 @@ def update_all_graphs(
         fig_beeswarm,
         fig_sankey,
         legenda_sankey_ui,
-        fig_sankey_acc,
+        fig_sankey_perf,
         fig_cm,
         fig_class_metrics,
         fig_err_dist,
