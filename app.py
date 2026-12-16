@@ -95,6 +95,9 @@ COLUNAS_CONHECIDAS = {
 # Máximo de features exibidas no beeswarm
 MAX_FEATURES_BEESWARM = 15
 
+# Altura do gráfico expansível de performance abaixo do Sankey
+ALTURA_SANKEY_PERF = 240
+
 
 def hex_to_rgb_str(hex_color):
     hex_color = hex_color.lstrip('#')
@@ -1916,17 +1919,69 @@ RODAPE_SANKEY = html.Div([
     html.Div(id='sankey-legenda-container'),
     html.Div(
         [
-            dcc.Graph(
-                id='sankey-performance-graph',
-                style={'height': '180px', 'minHeight': '180px'},
-                config={'displayModeBar': False},
-            )
+            html.Div(
+                id='sankey-performance-toggle',
+                n_clicks=0,
+                children=[
+                    html.Span(
+                        '▾',
+                        id='sankey-performance-arrow',
+                        style={
+                            'fontSize': '13px',
+                            'fontWeight': 'bold',
+                            'color': '#1e293b',
+                            'marginRight': '8px',
+                        },
+                    ),
+                    html.Span(
+                        'Evolução da Performance do Modelo (Desempenho & Loss)',
+                        style={
+                            'fontSize': '12px',
+                            'fontWeight': '600',
+                            'color': '#1e293b',
+                        },
+                    ),
+                    html.Span(
+                        'clique para recolher / expandir',
+                        id='sankey-performance-hint',
+                        style={
+                            'fontSize': '11px',
+                            'color': '#64748b',
+                            'marginLeft': 'auto',
+                        },
+                    ),
+                ],
+                style={
+                    'display': 'flex',
+                    'alignItems': 'center',
+                    'padding': '7px 12px',
+                    'backgroundColor': '#f1f5f9',
+                    'borderRadius': '6px',
+                    'border': '1px solid #cbd5e1',
+                    'cursor': 'pointer',
+                    'userSelect': 'none',
+                },
+            ),
+            html.Div(
+                id='sankey-performance-collapse',
+                children=[
+                    dcc.Graph(
+                        id='sankey-performance-graph',
+                        style={
+                            'height': f'{ALTURA_SANKEY_PERF}px',
+                            'minHeight': f'{ALTURA_SANKEY_PERF}px',
+                        },
+                        config={'displayModeBar': False},
+                    )
+                ],
+                style={
+                    'display': 'block',
+                    'marginTop': '6px',
+                    'paddingTop': '4px',
+                },
+            ),
         ],
-        style={
-            'marginTop': '8px',
-            'paddingTop': '6px',
-            'borderTop': '1px dashed #e2e8f0',
-        },
+        style={'marginTop': '8px'},
     ),
 ])
 
@@ -2101,6 +2156,29 @@ app.layout = html.Div([
 # ==========================================
 # 3. CALLBACKS DE ATUALIZAÇÃO
 # ==========================================
+
+
+@app.callback(
+    [
+        Output('sankey-performance-collapse', 'style'),
+        Output('sankey-performance-arrow', 'children'),
+        Output('sankey-performance-hint', 'children'),
+    ],
+    [Input('sankey-performance-toggle', 'n_clicks')],
+)
+def alternar_expansao_performance_sankey(n_clicks):
+    expandido = ((n_clicks or 0) % 2) == 0
+    if expandido:
+        return (
+            {'display': 'block', 'marginTop': '6px', 'paddingTop': '4px'},
+            '▾',
+            'clique para recolher',
+        )
+    return (
+        {'display': 'none'},
+        '▸',
+        'clique para expandir',
+    )
 
 
 @app.callback(
@@ -3460,7 +3538,7 @@ def update_all_graphs(
             template='plotly_white',
         )
 
-        # Gráfico compacto abaixo do Sankey: Evolução da Performance (Desempenho & Loss)
+        # Gráfico expansível abaixo do Sankey: Evolução da Performance (Desempenho & Loss)
         y_perf_vals = [
             float(perf_por_epoca[int(ep)])
             if int(ep) in perf_por_epoca and np.isfinite(perf_por_epoca[int(ep)])
@@ -3483,8 +3561,8 @@ def update_all_graphs(
                     y=y_perf_vals,
                     mode='lines+markers',
                     name=nome_metrica_perf,
-                    line=dict(color='#059669', width=2.2),
-                    marker=dict(size=6, color='#059669'),
+                    line=dict(color='#059669', width=2.4),
+                    marker=dict(size=7, color='#059669'),
                     customdata=list(zip(rotulos_ep, y_perf_vals)),
                     hovertemplate=(
                         '<b>%{customdata[0]}</b><br>'
@@ -3500,8 +3578,8 @@ def update_all_graphs(
                     mode='lines+markers',
                     name='Loss Validação',
                     yaxis='y2',
-                    line=dict(color='#dc2626', width=2.2),
-                    marker=dict(size=6, color='#dc2626'),
+                    line=dict(color='#dc2626', width=2.4),
+                    marker=dict(size=7, color='#dc2626'),
                     customdata=list(zip(rotulos_ep, y_loss_vals)),
                     hovertemplate=(
                         '<b>%{customdata[0]}</b><br>'
@@ -3526,7 +3604,7 @@ def update_all_graphs(
 
             fig_sankey_perf = go.Figure(data=tracos_sankey_perf)
             fig_sankey_perf.update_layout(
-                height=180,
+                height=ALTURA_SANKEY_PERF,
                 title=dict(
                     text=f'Evolução da Performance do Modelo (Desempenho & Loss) - {label_ds}',
                     font=dict(size=11, color='#334155'),
@@ -3547,7 +3625,7 @@ def update_all_graphs(
                     range=[0.0, top_y1],
                     rangemode='tozero',
                     title=dict(text=eixo_y1_perf, font=dict(size=10, color='#059669')),
-                    tickfont=dict(size=9, color='#059669'),
+                    tickfont=dict(size=10, color='#059669'),
                     gridcolor='#f1f5f9',
                     zeroline=False,
                 ),
@@ -3555,7 +3633,7 @@ def update_all_graphs(
                     range=[0.0, top_y2],
                     rangemode='tozero',
                     title=dict(text='Loss', font=dict(size=10, color='#dc2626')),
-                    tickfont=dict(size=9, color='#dc2626'),
+                    tickfont=dict(size=10, color='#dc2626'),
                     overlaying='y',
                     side='right',
                     showgrid=False,
@@ -3565,16 +3643,16 @@ def update_all_graphs(
                     orientation='h',
                     x=0.99,
                     xanchor='right',
-                    y=1.18,
+                    y=1.15,
                     yanchor='bottom',
                     font=dict(size=10),
                 ),
-                margin=dict(l=45, r=45, t=34, b=26),
+                margin=dict(l=48, r=48, t=36, b=30),
                 template='plotly_white',
             )
         else:
             fig_sankey_perf.update_layout(
-                height=180,
+                height=ALTURA_SANKEY_PERF,
                 annotations=[dict(
                     text='Sem métricas de desempenho/loss para o filtro selecionado.',
                     x=0.5, y=0.5, xref='paper', yref='paper', showarrow=False,
@@ -3587,7 +3665,7 @@ def update_all_graphs(
             )
     else:
         fig_sankey_perf.update_layout(
-            height=180,
+            height=ALTURA_SANKEY_PERF,
             annotations=[dict(
                 text='Sem dados de performance para o filtro selecionado.',
                 x=0.5, y=0.5, xref='paper', yref='paper', showarrow=False,
