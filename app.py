@@ -220,7 +220,6 @@ def Mapeamento_classes_dataset(dataset_name, alvo_sel='Y1'):
             2: 'Cultivar 3 (Barbera)',
         }
     elif dataset_name == 'vertebral_column':
-        # LabelEncoder ordena alfabeticamente: ['Hernia', 'Normal', 'Spondylolisthesis']
         return {
             0: 'Hérnia de Disco',
             1: 'Normal',
@@ -1925,7 +1924,7 @@ ABA_XAI = dbc.Tab(
                             'Fluxos Temporais de Transição de Classe (Sankey'
                             ' Reativo ao XAI)',
                             'sankey-graph',
-                            '580px',
+                            '600px',
                             header_extra=BOTOES_MODO_SANKEY,
                             rodape_extra=html.Div(id='sankey-legenda-container'),
                         )
@@ -2902,7 +2901,6 @@ def update_all_graphs(
             else:
                 x_col, y_col = 'tsne_dim_1', 'tsne_dim_2'
 
-            # Evita pontos visualmente ocultos por sobreposição exata de coordenadas
             df_sub = _dispersar_pontos_sobrepostos(df_sub, x_col, y_col)
             qtd_inst_2d = len(df_sub)
 
@@ -3158,7 +3156,7 @@ def update_all_graphs(
     )
 
     # ----------------------------------------------------
-    # 6. SANKEY TEMPORAL (BINÁRIO, MULTICLASSE E FAIXAS)
+    # 6. SANKEY TEMPORAL (LEGENDAS DO EIXO X SEM SOBREPOSIÇÃO)
     # ----------------------------------------------------
     fig_sankey = go.Figure()
     legenda_sankey_ui, mapa_cores_features = construir_legenda_sankey(
@@ -3220,37 +3218,37 @@ def update_all_graphs(
         node_dict = {}
         anotacoes_epocas = []
 
+        n_ep = len(epocas_unicas)
         for i_ep, ep in enumerate(epocas_unicas):
-            x_pos = 0.02 + 0.96 * (i_ep / max(1, len(epocas_unicas) - 1))
+            x_pos = 0.03 + 0.94 * (i_ep / max(1, n_ep - 1))
             for i_cl, cl in enumerate(classes_unicas):
                 node_id = len(node_labels)
                 node_dict[f'E{ep}_C{cl}'] = node_id
                 nome_classe = map_cls.get(cl, f'Classe {cl}')
-                node_labels.append(f'Época {ep}<br>{nome_classe}')
+                node_labels.append(f'Ép {ep}<br>{nome_classe}')
                 node_x.append(x_pos)
 
             pct_ep = acc_por_epoca.get(int(ep))
+            # Inclinação suave (-25°) e alternância vertical sutil quando há muitas épocas
+            angulo_txt = -25 if n_ep >= 6 else 0
+            y_offset = -0.025 if (n_ep >= 8 and i_ep % 2 == 1) else -0.02
             txt_rodape_ep = (
-                f'Ép {ep} · acerto {pct_ep:.0f}%'
+                f'Ép {ep} ({pct_ep:.0f}%)'
                 if pct_ep is not None
                 else f'Ép {ep}'
-            )
-            x_anchor = (
-                'left'
-                if i_ep == 0
-                else ('right' if i_ep == len(epocas_unicas) - 1 else 'center')
             )
             anotacoes_epocas.append(
                 dict(
                     x=x_pos,
-                    y=-0.045,
+                    y=y_offset,
                     xref='paper',
                     yref='paper',
-                    xanchor=x_anchor,
+                    xanchor='center',
                     yanchor='top',
                     text=txt_rodape_ep,
+                    textangle=angulo_txt,
                     showarrow=False,
-                    font=dict(size=12, color='#475569'),
+                    font=dict(size=10, color='#475569'),
                 )
             )
 
@@ -3387,8 +3385,8 @@ def update_all_graphs(
                 go.Sankey(
                     arrangement='perpendicular',
                     node=dict(
-                        pad=20,
-                        thickness=20,
+                        pad=18,
+                        thickness=18,
                         line=dict(color='#334155', width=0.5),
                         label=node_labels,
                         x=node_x,
@@ -3406,14 +3404,14 @@ def update_all_graphs(
             ]
         )
         fig_sankey.update_layout(
-            height=580,
+            height=600,
             title_text=(
                 'Transições Temporais de Explicações'
                 f' ({"MÉDIA GERAL" if m_alvo == METODO_COMBINADO else m_alvo})'
                 f' - {label_ds}{sufixo_alvo_titulo} [{modo_titulo}]'
             ),
-            font_size=12,
-            margin=dict(l=20, r=20, t=65, b=60),
+            font_size=11,
+            margin=dict(l=20, r=20, t=65, b=85),
             annotations=anotacoes_epocas,
             template='plotly_white',
         )
@@ -3528,7 +3526,7 @@ def update_all_graphs(
             )
 
     # ----------------------------------------------------
-    # 9. DISTRIBUIÇÃO DOS ERROS DE PREDIÇÃO
+    # 9. DISTRIBUIÇÃO DOS ERROS DE PREDIÇÃO (COM DELIMITADORES POR CLASSE)
     # ----------------------------------------------------
     fig_err_dist = go.Figure()
     if not df_pred_ep.empty and 'erro_predicao' in df_pred_ep.columns:
@@ -3537,11 +3535,25 @@ def update_all_graphs(
             {0: 'Acerto', 1: 'Erro'}
         )
 
-        df_err_summary = (
+        epocas_err = sorted(pd.to_numeric(df_d6_copy['epoca'], errors='coerce').dropna().unique().astype(int))
+        cls_ids_err = sorted(map_cls.keys())
+        nomes_cls_err = [map_cls[k] for k in cls_ids_err]
+
+        # Garante grade completa (época x classe x status) para delimitadores e colunas consistentes
+        grade = pd.MultiIndex.from_product(
+            [epocas_err, cls_ids_err, ['Acerto', 'Erro']],
+            names=['epoca', 'classe_real', 'status_pred'],
+        ).to_frame(index=False)
+
+        cont_real = (
             df_d6_copy.groupby(['epoca', 'classe_real', 'status_pred'])
             .size()
             .reset_index(name='contagem')
         )
+        df_err_summary = grade.merge(
+            cont_real, on=['epoca', 'classe_real', 'status_pred'], how='left'
+        )
+        df_err_summary['contagem'] = df_err_summary['contagem'].fillna(0).astype(int)
         df_err_summary['nome_classe'] = df_err_summary['classe_real'].map(map_cls)
 
         fig_err_dist = px.bar(
@@ -3550,6 +3562,7 @@ def update_all_graphs(
             y='contagem',
             color='status_pred',
             facet_col='nome_classe',
+            category_orders={'nome_classe': nomes_cls_err},
             color_discrete_map={'Acerto': '#059669', 'Erro': '#dc2626'},
             labels={
                 'contagem': 'Qtd Instâncias',
@@ -3557,13 +3570,44 @@ def update_all_graphs(
                 'status_pred': 'Resultado',
             },
         )
-        fig_err_dist.update_yaxes(rangemode='tozero')
+        fig_err_dist.update_traces(
+            marker_line_width=0.6,
+            marker_line_color='#1e293b',
+        )
+        fig_err_dist.update_yaxes(
+            rangemode='tozero',
+            showline=True,
+            linewidth=1.5,
+            linecolor='#94a3b8',
+            mirror=True,
+        )
+        fig_err_dist.update_xaxes(
+            showline=True,
+            linewidth=1.5,
+            linecolor='#94a3b8',
+            mirror=True,
+        )
+        # Barra separadora vertical entre os painéis de cada classe/faixa
+        for idx_col in range(1, len(nomes_cls_err)):
+            xref_name = 'x domain' if idx_col == 1 else f'x{idx_col} domain'
+            yref_name = 'y domain' if idx_col == 1 else f'y{idx_col} domain'
+            fig_err_dist.add_shape(
+                type='line',
+                xref=xref_name,
+                yref=yref_name,
+                x0=0.0,
+                x1=0.0,
+                y0=0.0,
+                y1=1.08,
+                line=dict(color='#475569', width=2.5),
+            )
+
         fig_err_dist.update_layout(
             title=(
                 'Evolução da Distribuição de Erros x Acertos por Classe Real'
                 f'{sufixo_alvo_titulo}'
             ),
-            margin=dict(t=40, b=30, l=40, r=20),
+            margin=dict(t=55, b=35, l=45, r=25),
             template='plotly_white',
         )
 
