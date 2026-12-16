@@ -1912,6 +1912,24 @@ SIDEBAR = dbc.Col(
     width=2,
 )
 
+RODAPE_SANKEY = html.Div([
+    html.Div(id='sankey-legenda-container'),
+    html.Div(
+        [
+            dcc.Graph(
+                id='sankey-acuracia-graph',
+                style={'height': '165px', 'minHeight': '165px'},
+                config={'displayModeBar': False},
+            )
+        ],
+        style={
+            'marginTop': '8px',
+            'paddingTop': '6px',
+            'borderTop': '1px dashed #e2e8f0',
+        },
+    ),
+])
+
 ABA_XAI = dbc.Tab(
     label='Explicabilidade Temporal',
     tab_id='tab-explicabilidade',
@@ -1924,9 +1942,9 @@ ABA_XAI = dbc.Tab(
                             'Fluxos Temporais de Transição de Classe (Sankey'
                             ' Reativo ao XAI)',
                             'sankey-graph',
-                            '600px',
+                            '560px',
                             header_extra=BOTOES_MODO_SANKEY,
-                            rodape_extra=html.Div(id='sankey-legenda-container'),
+                            rodape_extra=RODAPE_SANKEY,
                         )
                     )
                 ]),
@@ -2470,6 +2488,7 @@ def gerenciar_estado_selecao(
         Output('beeswarm-graph', 'figure'),
         Output('sankey-graph', 'figure'),
         Output('sankey-legenda-container', 'children'),
+        Output('sankey-acuracia-graph', 'figure'),
         Output('confusion-matrix-graph', 'figure'),
         Output('class-metrics-graph', 'figure'),
         Output('error-distribution-graph', 'figure'),
@@ -3156,9 +3175,10 @@ def update_all_graphs(
     )
 
     # ----------------------------------------------------
-    # 6. SANKEY TEMPORAL (LEGENDAS DO EIXO X SEM SOBREPOSIÇÃO)
+    # 6. SANKEY TEMPORAL + EVOLUÇÃO DA TAXA DE ACERTO
     # ----------------------------------------------------
     fig_sankey = go.Figure()
+    fig_sankey_acc = go.Figure()
     legenda_sankey_ui, mapa_cores_features = construir_legenda_sankey(
         cor_sankey_sel,
         df_filtered_s,
@@ -3219,8 +3239,12 @@ def update_all_graphs(
         anotacoes_epocas = []
 
         n_ep = len(epocas_unicas)
+        x_coords_ep = [
+            0.03 + 0.94 * (i_ep / max(1, n_ep - 1)) for i_ep in range(n_ep)
+        ]
+
         for i_ep, ep in enumerate(epocas_unicas):
-            x_pos = 0.03 + 0.94 * (i_ep / max(1, n_ep - 1))
+            x_pos = x_coords_ep[i_ep]
             for i_cl, cl in enumerate(classes_unicas):
                 node_id = len(node_labels)
                 node_dict[f'E{ep}_C{cl}'] = node_id
@@ -3229,7 +3253,6 @@ def update_all_graphs(
                 node_x.append(x_pos)
 
             pct_ep = acc_por_epoca.get(int(ep))
-            # Inclinação suave (-25°) e alternância vertical sutil quando há muitas épocas
             angulo_txt = -25 if n_ep >= 6 else 0
             y_offset = -0.025 if (n_ep >= 8 and i_ep % 2 == 1) else -0.02
             txt_rodape_ep = (
@@ -3404,7 +3427,7 @@ def update_all_graphs(
             ]
         )
         fig_sankey.update_layout(
-            height=600,
+            height=560,
             title_text=(
                 'Transições Temporais de Explicações'
                 f' ({"MÉDIA GERAL" if m_alvo == METODO_COMBINADO else m_alvo})'
@@ -3413,6 +3436,70 @@ def update_all_graphs(
             font_size=11,
             margin=dict(l=20, r=20, t=65, b=85),
             annotations=anotacoes_epocas,
+            template='plotly_white',
+        )
+
+        # Gráfico de linha abaixo da legenda: evolução da taxa de acerto
+        y_acc_vals = [acc_por_epoca.get(int(ep), np.nan) for ep in epocas_unicas]
+        rotulos_ep = [f'Ép {ep}' for ep in epocas_unicas]
+        fig_sankey_acc = go.Figure(
+            data=[
+                go.Scatter(
+                    x=x_coords_ep,
+                    y=y_acc_vals,
+                    mode='lines+markers',
+                    name='Taxa de Acerto (%)',
+                    line=dict(color='#059669', width=2.5),
+                    marker=dict(size=7, color='#059669'),
+                    customdata=list(zip(rotulos_ep, y_acc_vals)),
+                    hovertemplate=(
+                        '<b>%{customdata[0]}</b><br>'
+                        '<b>Taxa de Acerto:</b> %{customdata[1]:.1f}%<extra></extra>'
+                    ),
+                )
+            ]
+        )
+        y_min_acc = max(0.0, float(np.nanmin(y_acc_vals)) - 5.0) if np.isfinite(y_acc_vals).any() else 0.0
+        y_max_acc = min(100.0, float(np.nanmax(y_acc_vals)) + 5.0) if np.isfinite(y_acc_vals).any() else 100.0
+        fig_sankey_acc.update_layout(
+            height=165,
+            title=dict(
+                text='Evolução da Taxa de Acerto por Época (%)',
+                font=dict(size=11, color='#334155'),
+                x=0.01,
+                xanchor='left',
+            ),
+            xaxis=dict(
+                range=[0.0, 1.0],
+                tickmode='array',
+                tickvals=x_coords_ep,
+                ticktext=rotulos_ep,
+                tickfont=dict(size=10, color='#475569'),
+                showgrid=True,
+                gridcolor='#f1f5f9',
+                zeroline=False,
+            ),
+            yaxis=dict(
+                range=[y_min_acc, y_max_acc],
+                ticksuffix='%',
+                tickfont=dict(size=10, color='#475569'),
+                gridcolor='#f1f5f9',
+                zeroline=False,
+            ),
+            margin=dict(l=45, r=20, t=28, b=28),
+            template='plotly_white',
+        )
+    else:
+        fig_sankey_acc.update_layout(
+            height=165,
+            annotations=[dict(
+                text='Sem dados de taxa de acerto para o filtro selecionado.',
+                x=0.5, y=0.5, xref='paper', yref='paper', showarrow=False,
+                font=dict(size=11, color='#64748b'),
+            )],
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            margin=dict(l=20, r=20, t=10, b=10),
             template='plotly_white',
         )
 
@@ -3539,7 +3626,6 @@ def update_all_graphs(
         cls_ids_err = sorted(map_cls.keys())
         nomes_cls_err = [map_cls[k] for k in cls_ids_err]
 
-        # Garante grade completa (época x classe x status) para delimitadores e colunas consistentes
         grade = pd.MultiIndex.from_product(
             [epocas_err, cls_ids_err, ['Acerto', 'Erro']],
             names=['epoca', 'classe_real', 'status_pred'],
@@ -3587,7 +3673,6 @@ def update_all_graphs(
             linecolor='#94a3b8',
             mirror=True,
         )
-        # Barra separadora vertical entre os painéis de cada classe/faixa
         for idx_col in range(1, len(nomes_cls_err)):
             xref_name = 'x domain' if idx_col == 1 else f'x{idx_col} domain'
             yref_name = 'y domain' if idx_col == 1 else f'y{idx_col} domain'
@@ -3619,6 +3704,7 @@ def update_all_graphs(
         fig_beeswarm,
         fig_sankey,
         legenda_sankey_ui,
+        fig_sankey_acc,
         fig_cm,
         fig_class_metrics,
         fig_err_dist,
